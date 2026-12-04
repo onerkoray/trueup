@@ -1,21 +1,41 @@
-# trueup (Türkçe özet)
+# trueup
 
-trueup iki veritabanını satır satır karşılaştırır. Veritabanları farklı
-motorlarda olabilir (PostgreSQL, SQLite, MySQL 8.4 ve MariaDB 11.4). MySQL ve
-MariaDB'de InnoDB tabloları desteklenir. Bulduğu farkı kapatmak için gözden geçirilebilir, geri alınabilir ve
-eşzamanlı değişikliklerin üzerine yazmayı reddeden bir senkronizasyon planı
-üretir.
+<img src="brand/logo.svg" alt="trueup logosu" width="72">
 
-- **Açık eşitlik tanımı:** `1` ile `1.00`'ın, `TRUE` ile `1`'in eşit sayılıp
-  sayılmayacağını adı konmuş bir profil belirler. Profil rapora ve plana
-  yazılır.
-- **FK sırası:** Ekleme ve güncellemeler önce ebeveyn tablolarda, silmeler
-  önce çocuk tablolarda çalışır. Kendine referans veren tablolarda (ör.
-  `employee.manager_id`) satırlar da kendi aralarında sıralanır.
-- **Koruma:** Her UPDATE ve DELETE, satırın eski haline bağlıdır ve tam bir
-  satırı etkilemek zorundadır. Hedef diff'ten sonra değiştiyse işlemin
-  tamamı geri alınır.
-- **Geri alma:** `trueup plan inverse` hedefin önceki halini birebir geri
-  getirir.
+**Veritabanlarını satır satır karşılaştır, eşitleme SQL’ini incele ve gerektiğinde ters planla değişiklikleri geri al.** trueup, PostgreSQL, SQLite, MySQL ve MariaDB için Rust ile yazılmış bir komut satırı aracı.
 
-Ayrıntılar için [README.md](README.md) ve [ARCHITECTURE.md](ARCHITECTURE.md).
+[İndir](https://github.com/onerkoray/trueup/releases/tag/v0.2.0-beta.1) · [Hızlı başlangıç](examples/quickstart/README.md) · [English](README.md)
+
+Veritabanı taşımasını doğrulamak, test ortamını referans veritabanıyla karşılaştırmak veya farklı motorlardaki tabloları eşitlemek için kullanabilirsin. Rapor, yalnızca bir tarafta bulunan satırları ve eşleşen satırlarda değişen sütunları gösterir.
+
+## Kurulum
+
+GitHub Releases üzerinden **v0.2.0-beta.1** arşivini indir, aç ve `trueup` ya da `trueup.exe` dosyasını PATH’e ekle. Windows x64, Linux x64 ve macOS Intel ile Apple Silicon paketlerinin yanında SHA-256 dosyaları da var. [Sürüm dosyaları](https://github.com/onerkoray/trueup/releases/tag/v0.2.0-beta.1)
+
+## İlk karşılaştırma
+
+[SQLite örneği](examples/quickstart/README.md) iki yerel deneme veritabanı oluşturur. İlk adres referans kaynağı, ikinci adres eşitlenecek hedeftir.
+
+```sh
+trueup diff sqlite://prod.db sqlite://staging.db --plan sync.json
+trueup plan show sync.json --sql
+trueup plan inverse sync.json -o undo.json
+trueup apply sync.json sqlite://staging.db
+trueup diff sqlite://prod.db sqlite://staging.db
+```
+
+Değişen satırları geri almak için `trueup apply undo.json sqlite://staging.db` çalıştır. Ters plan da satırları denetler. İlk uygulamadan sonra çakışan bir değişiklik yapılmışsa geri alma durabilir.
+
+`diff` çıkış kodları **0** fark bulunmadı, **1** fark bulundu, **2** hata. Atlanan tabloları rapordan kontrol et. Plan ve SQL dosyaları satır değerleri içerebilir.
+
+## Motorlar ve sınırlar
+
+| Motor | Destek |
+| --- | --- |
+| PostgreSQL 12+ | Karşılaştırma, plan ve uygulama. Doğrulamalı TLS için `sslmode=require`. |
+| SQLite 3 | Karşılaştırma, plan ve uygulama. |
+| MySQL 8.4 ve MariaDB 11.4 | InnoDB tablolarında karşılaştırma, plan ve uygulama. Doğrulamalı TLS için `require_ssl=true`. |
+
+trueup her tarafı ayrı bir tutarlı anlık görüntü içinde okur. Ekleme işlemleri ebeveyn tablolardan, silmeler çocuk tablolardan başlar. Güncelleme ve silme sırasında desteklenen sütunların eski değerleri denetlenir. Bir denetim başarısız olursa işlem bütünüyle geri alınır. MySQL ve MariaDB’de tetikleyicili tablolar ve zincirleme yabancı anahtar eylemleri uygulama kapsamı dışındadır.
+
+Varsayılan `cross-engine` profili zaman damgalarını mikrosaniye hassasiyetinde, kayan noktalı değerleri 15 anlamlı basamakla karşılaştırır. `--profile strict` daha sıkı karşılaştırma kurallarını seçer. SQL Server desteği yol haritasında. [Ayrıntılı kullanım](README.md) · [Mimari](ARCHITECTURE.md) · [Yol haritası](ROADMAP.md)
