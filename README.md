@@ -1,5 +1,8 @@
 # trueup
 
+<!-- project-logo -->
+<img src="brand/logo.svg" alt="trueup logo" width="72">
+
 **Diff two databases row by row, even across engines, and close the gap with
 a plan you can review, that refuses to overwrite concurrent changes, and that
 can be undone.**
