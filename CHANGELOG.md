@@ -1,0 +1,24 @@
+# Changelog
+
+## v0.2.0-beta.1
+
+- MySQL 8.4 and MariaDB 11.4 support for InnoDB comparisons and reversible, guarded synchronization.
+- Verified PostgreSQL TLS via `sslmode=require`.
+- Schema and exact row-image checks for MySQL/MariaDB apply, with transactional rollback on failure.
+- End-to-end coverage with PostgreSQL, SQLite, MySQL and MariaDB.
+- On-demand binary packaging for Linux, Windows and macOS.
+
+## v0.1.0 foundation
+
+### Added
+- Engine-neutral value model, `strict` and `cross-engine` comparison profiles,
+  versioned canonical encoding with golden vectors.
+- Streaming merge-join diff with run-time verification of key order.
+- Column type unification across engines (e.g. SQLite TEXT timestamps vs
+  PostgreSQL `timestamptz`).
+- Synchronisation plans: FK-ordered steps (Tarjan SCC), row-level ordering for
+  self-referencing tables, guarded UPDATE/DELETE, exact inverse, BLAKE3-sealed
+  plan files.
+- PostgreSQL and SQLite adapters.
+- CLI: `diff`, `plan show`, `plan inverse`, `apply`; text, JSON and Markdown
+  reports; diff(1)-style exit codes.

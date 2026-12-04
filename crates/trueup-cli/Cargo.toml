@@ -1,0 +1,34 @@
+[package]
+name = "trueup-cli"
+description = "trueup: diff two databases across engines and close the gap with a guarded, reversible plan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+
+[[bin]]
+name = "trueup"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+trueup-connect.workspace = true
+trueup-core.workspace = true
+trueup-engine.workspace = true
+trueup-plan.workspace = true
+trueup-sql.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

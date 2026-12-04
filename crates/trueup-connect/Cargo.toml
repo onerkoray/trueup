@@ -1,0 +1,41 @@
+[package]
+name = "trueup-connect"
+description = "Engine adapters for trueup: catalog introspection, snapshot scans, guarded execution"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+chrono.workspace = true
+futures-util.workspace = true
+mysql_async = { workspace = true, optional = true }
+hex.workspace = true
+rusqlite = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-postgres = { workspace = true, optional = true }
+tokio-postgres-rustls = { workspace = true, optional = true }
+trueup-core.workspace = true
+trueup-plan.workspace = true
+trueup-sql.workspace = true
+uuid = { workspace = true, optional = true }
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[features]
+default = ["postgres", "sqlite", "mysql"]
+mysql = ["dep:mysql_async"]
+postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:rustls-native-certs", "dep:uuid"]
+sqlite = ["dep:rusqlite"]
+
+[lints]
+workspace = true

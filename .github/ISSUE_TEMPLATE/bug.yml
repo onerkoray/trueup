@@ -1,0 +1,23 @@
+name: Bug report
+description: A wrong diff, a failed apply, or a crash
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes: { label: trueup version, placeholder: "trueup --version" }
+    validations: { required: true }
+  - type: input
+    id: engines
+    attributes: { label: Engines and versions, placeholder: "PostgreSQL 16.4 → SQLite 3.46" }
+    validations: { required: true }
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: CREATE TABLE + INSERT statements for both sides and the exact command. Never paste real data or passwords.
+      render: sql
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: Expected vs actual }
+    validations: { required: true }

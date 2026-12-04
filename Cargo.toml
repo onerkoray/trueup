@@ -1,0 +1,63 @@
+[workspace]
+members = [
+    "crates/trueup-core",
+    "crates/trueup-plan",
+    "crates/trueup-sql",
+    "crates/trueup-connect",
+    "crates/trueup-engine",
+    "crates/trueup-cli",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.0-beta.1"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+repository = "https://github.com/onerkoray/trueup"
+homepage = "https://github.com/onerkoray/trueup"
+keywords = ["database", "diff", "postgres", "sqlite", "reconciliation"]
+categories = ["database", "command-line-utilities"]
+
+[workspace.dependencies]
+anyhow = "1"
+blake3 = "1.8"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+futures-util = "0.3"
+hex = "0.4"
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring"] }
+proptest = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+ryu = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+tokio-postgres-rustls = "0.14"
+unicode-normalization = "0.1"
+uuid = "1"
+
+trueup-core = { path = "crates/trueup-core", version = "0.2.0-beta.1" }
+trueup-plan = { path = "crates/trueup-plan", version = "0.2.0-beta.1" }
+trueup-sql = { path = "crates/trueup-sql", version = "0.2.0-beta.1" }
+trueup-connect = { path = "crates/trueup-connect", version = "0.2.0-beta.1", default-features = false }
+trueup-engine = { path = "crates/trueup-engine", version = "0.2.0-beta.1" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

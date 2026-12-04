@@ -1,0 +1,38 @@
+[package]
+name = "trueup-engine"
+description = "trueup orchestration: table matching, streaming merge-join diff, plan building and apply"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+chrono = { workspace = true, features = ["clock"] }
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+trueup-connect.workspace = true
+trueup-core.workspace = true
+trueup-plan.workspace = true
+trueup-sql.workspace = true
+
+[dev-dependencies]
+mysql_async.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+rusqlite.workspace = true
+tokio-postgres.workspace = true
+
+[features]
+default = ["postgres", "sqlite", "mysql"]
+mysql = ["trueup-connect/mysql"]
+postgres = ["trueup-connect/postgres"]
+sqlite = ["trueup-connect/sqlite"]
+
+[lints]
+workspace = true

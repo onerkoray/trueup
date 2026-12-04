@@ -1,0 +1,12 @@
+name: Engine or type support
+description: Ask for a database engine or a column type trueup does not handle yet
+labels: [engine]
+body:
+  - type: input
+    id: engine
+    attributes: { label: Engine and type, placeholder: "MySQL 8.4 / DECIMAL(65,30)" }
+    validations: { required: true }
+  - type: textarea
+    id: case
+    attributes: { label: What are you comparing, and what goes wrong? }
+    validations: { required: true }

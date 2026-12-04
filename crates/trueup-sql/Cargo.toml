@@ -1,0 +1,23 @@
+[package]
+name = "trueup-sql"
+description = "SQL dialects for trueup: quoting, cast-explicit literals and guarded DML"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+hex.workspace = true
+serde.workspace = true
+trueup-core.workspace = true
+trueup-plan.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
