@@ -45,8 +45,19 @@ resolve_binary() {
   # Errors are checked explicitly: `set -e` does not reach into $( ).
   gh release download ${tag[@]+"${tag[@]}"} --repo onerkoray/trueup --pattern "$asset" --pattern "$asset.sha256" \
     --dir "$dir" --clobber >&2 || { log "could not download $asset ($version)"; return 2; }
-  (cd "$dir" && if command -v sha256sum >/dev/null; then sha256sum -c "$asset.sha256"; else shasum -a 256 -c "$asset.sha256"; fi) >&2 \
-    || { log "checksum mismatch for $asset"; return 2; }
+  # Compare hashes directly: the Windows .sha256 file has CRLF line endings
+  # and a `*` binary marker, which `sha256sum -c` cannot read.
+  local expected actual
+  expected="$(tr -d '\r' <"$dir/$asset.sha256" | awk 'NR == 1 { print tolower($1) }')"
+  if command -v sha256sum >/dev/null; then
+    actual="$(sha256sum "$dir/$asset" | awk '{ print tolower($1) }')"
+  else
+    actual="$(shasum -a 256 "$dir/$asset" | awk '{ print tolower($1) }')"
+  fi
+  if [[ -z "$expected" || "$expected" != "$actual" ]]; then
+    log "checksum mismatch for $asset (expected ${expected:-nothing}, got $actual)"
+    return 2
+  fi
   if [[ "$ext" == zip ]]; then unzip -oq "$dir/$asset" -d "$dir"; else tar -xzf "$dir/$asset" -C "$dir"; fi \
     || { log "could not unpack $asset"; return 2; }
   local bin="$dir/trueup-$target/trueup$exe"

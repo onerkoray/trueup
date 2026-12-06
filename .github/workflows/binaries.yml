@@ -59,7 +59,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+          # LF line ending on every OS, so `sha256sum -c` works everywhere.
+          [IO.File]::WriteAllText("$archive.sha256", "$hash  $(Split-Path -Leaf $archive)`n", [Text.Encoding]::ASCII)
       - uses: actions/upload-artifact@v4
         with:
           name: trueup-${{ matrix.target }}
