@@ -20,8 +20,10 @@ mod postgres;
 mod sqlite;
 
 use futures_util::stream::BoxStream;
-use trueup_core::{Catalog, Table, Value};
+use trueup_core::fingerprint::SegmentFingerprint;
+use trueup_core::{Catalog, Profile, Table, Value};
 use trueup_plan::{Plan, TablePlan};
+pub use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange};
 use trueup_sql::{Dialect, Statement, prologue, render_plan};
 
 /// Errors from engine adapters.
@@ -198,16 +200,62 @@ impl Connection {
         }
     }
 
-    /// Streams `columns` of `table` ordered by the first `key_len` columns,
-    /// using binary collation for text.
-    pub async fn scan<'a>(&'a mut self, table: &Table, columns: &[String], key_len: usize) -> Result<RowStream<'a>> {
+    /// Streams `columns` of `table` within `range`, ordered by the first
+    /// `key_len` columns, using binary collation for text.
+    pub async fn scan<'a>(
+        &'a mut self,
+        table: &Table,
+        columns: &[String],
+        key_len: usize,
+        range: &KeyRange,
+    ) -> Result<RowStream<'a>> {
         match self {
             #[cfg(feature = "mysql")]
-            Connection::Mysql(c) => c.scan(table, columns, key_len).await,
+            Connection::Mysql(c) => c.scan(table, columns, key_len, range).await,
             #[cfg(feature = "postgres")]
-            Connection::Postgres(c) => c.scan(table, columns, key_len).await,
+            Connection::Postgres(c) => c.scan(table, columns, key_len, range).await,
             #[cfg(feature = "sqlite")]
-            Connection::Sqlite(c) => c.scan(table, columns, key_len).await,
+            Connection::Sqlite(c) => c.scan(table, columns, key_len, range).await,
+        }
+    }
+
+    /// Computes the canonical segment fingerprint of `range` inside the
+    /// database. `Ok(None)` means a column cannot be fingerprinted on this
+    /// engine and the caller must stream instead.
+    pub async fn fingerprint(
+        &mut self,
+        table: &Table,
+        columns: &[FpColumn<'_>],
+        keys: &[String],
+        range: &KeyRange,
+        profile: &Profile,
+    ) -> Result<Option<SegmentFingerprint>> {
+        let keys = key_columns(table, keys)?;
+        match self {
+            #[cfg(feature = "mysql")]
+            Connection::Mysql(c) => c.fingerprint(table, columns, &keys, range, profile).await,
+            #[cfg(feature = "postgres")]
+            Connection::Postgres(c) => c.fingerprint(table, columns, &keys, range, profile).await,
+            #[cfg(feature = "sqlite")]
+            Connection::Sqlite(c) => c.fingerprint(table, columns, &keys, range, profile).await,
+        }
+    }
+
+    /// Every `step`-th key of `range` in key order (segment boundaries).
+    pub async fn boundaries(
+        &mut self,
+        table: &Table,
+        keys: &[String],
+        range: &KeyRange,
+        step: u64,
+    ) -> Result<Vec<Vec<Value>>> {
+        match self {
+            #[cfg(feature = "mysql")]
+            Connection::Mysql(c) => c.boundaries(table, keys, range, step).await,
+            #[cfg(feature = "postgres")]
+            Connection::Postgres(c) => c.boundaries(table, keys, range, step).await,
+            #[cfg(feature = "sqlite")]
+            Connection::Sqlite(c) => c.boundaries(table, keys, range, step).await,
         }
     }
 
@@ -271,6 +319,32 @@ pub fn validate_mysql_plan_table(plan: &TablePlan, table: &Table) -> Result<()> 
         )));
     }
     Ok(())
+}
+
+/// Key columns of `table` as the range SQL needs them.
+pub(crate) fn key_columns<'a>(table: &'a Table, names: &[String]) -> Result<Vec<KeyColumn<'a>>> {
+    names
+        .iter()
+        .map(|n| {
+            let c = table
+                .column(n)
+                .ok_or_else(|| ConnectError::Unsupported(format!("key column {n} missing from {}", table.name)))?;
+            Ok(KeyColumn { name: &c.name, side: c.logical, type_name: &c.type_name })
+        })
+        .collect()
+}
+
+pub(crate) fn range_filter(d: Dialect, table: &Table, keys: &[String], range: &KeyRange) -> Result<String> {
+    if range.is_all() {
+        return Ok(String::new());
+    }
+    let keys = key_columns(table, keys)?;
+    Ok(trueup_sql::fingerprint::range_predicate(d, &keys, range).map(|p| format!(" WHERE {p}")).unwrap_or_default())
+}
+
+pub(crate) fn parse_fingerprint(rows: &str, hi: Option<&str>, lo: Option<&str>) -> Result<SegmentFingerprint> {
+    SegmentFingerprint::from_parts(rows, hi, lo)
+        .ok_or_else(|| ConnectError::Unsupported(format!("unreadable fingerprint ({rows}, {hi:?}, {lo:?})")))
 }
 
 pub(crate) fn guard_error(st: &Statement, actual: u64) -> ConnectError {

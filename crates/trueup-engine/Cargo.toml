@@ -22,6 +22,8 @@ trueup-plan.workspace = true
 trueup-sql.workspace = true
 
 [dev-dependencies]
+hex.workspace = true
+futures-util.workspace = true
 mysql_async.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
