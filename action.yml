@@ -46,7 +46,7 @@ inputs:
     default: default
   show-rows:
     description: >-
-      Include example keys and changed values in the comment and summary.
+      Include example keys, changed values and segment values in reports.
       Off by default: pull-request comments can be public.
     required: false
     default: "false"

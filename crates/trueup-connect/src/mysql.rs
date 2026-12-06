@@ -260,6 +260,36 @@ impl MysqlConnection {
         row.ok_or_else(|| ConnectError::Unsupported("count returned no row".into()))
     }
 
+    pub async fn value_counts(&mut self, table: &Table, col: &Column, limit: usize) -> Result<Vec<(Value, u64)>> {
+        let ident = DIALECT.ident(&col.name);
+        let group = if matches!(col.logical, LogicalType::Text | LogicalType::Uuid) {
+            mysql_text_bytes(&ident)
+        } else {
+            ident.clone()
+        };
+        let sql = format!(
+            "SELECT MIN({ident}), COUNT(*) FROM {} GROUP BY {group} ORDER BY 2 DESC LIMIT {limit}",
+            DIALECT.table(&table.name)
+        );
+        let rows: Vec<Row> = self.conn.exec(sql, ()).await?;
+        rows.into_iter()
+            .map(|row| {
+                let mut cells = row.unwrap().into_iter();
+                let (Some(v), Some(n)) = (cells.next(), cells.next()) else {
+                    return Err(ConnectError::Unsupported("value count row too short".into()));
+                };
+                let value = decode(v, col.logical)
+                    .ok_or_else(|| ConnectError::Unsupported(format!("cannot read {}.{}", table.name, col.name)))?;
+                let n = match n {
+                    Cell::Int(i) => i.max(0) as u64,
+                    Cell::UInt(u) => u,
+                    _ => 0,
+                };
+                Ok((value, n))
+            })
+            .collect()
+    }
+
     pub async fn boundaries(
         &mut self,
         table: &Table,

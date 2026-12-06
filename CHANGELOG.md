@@ -10,6 +10,13 @@
   `@mentions` from database content), show the comparison method per table
   and, when samples are on, example keys and changed values.
 - `--report-json PATH` writes the JSON report alongside any `--format`.
+- Segment attribution: reports name the column values that concentrate the
+  differences (`country = DE: 40 of the differences (93 %), 7× the table's
+  rate`). Values are counted over differing rows while comparing; whole-table
+  counts come from one `GROUP BY` per candidate column inside each database.
+  A slice is reported only if it holds ≥ 20 % of the differences, its rate is
+  ≥ 2× the table's and the excess is significant (z ≥ 3), so large slices
+  are not mistaken for causes. `--no-attribution` turns it off.
 
 ## v0.3.0
 

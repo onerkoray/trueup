@@ -91,3 +91,66 @@ jobs:
         env:
           OUTCOME: ${{ steps.strict.outcome }}
         run: test "$OUTCOME" = failure
+
+      - name: Fixture with concentrated differences
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          for name in ("source", "target"):
+              with sqlite3.connect(f"segments-{name}.db") as connection:
+                  connection.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, region TEXT, amount INTEGER)")
+                  connection.executemany(
+                      "INSERT INTO orders VALUES (?, ?, ?)",
+                      ((i, "confidential-region" if i <= 10 else "other", int(name == "target" and i <= 10))
+                       for i in range(1, 101)),
+                  )
+          PY
+      - id: private-report
+        name: Segment values are hidden by default
+        uses: ./
+        with:
+          source: sqlite://segments-source.db
+          target: sqlite://segments-target.db
+          binary: target/release/trueup
+          fail-on-difference: "false"
+          comment: never
+      - name: Check both redacted reports
+        env:
+          JSON: ${{ steps.private-report.outputs.report-json }}
+          MARKDOWN: ${{ steps.private-report.outputs.report-markdown }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          raw = Path(os.environ["JSON"]).read_text()
+          assert json.loads(raw)["totals"]["changed"] == 10
+          assert "confidential-region" not in raw
+          assert "confidential-region" not in Path(os.environ["MARKDOWN"]).read_text()
+          PY
+      - id: opted-in-report
+        name: Segment values are included after opt-in
+        uses: ./
+        with:
+          source: sqlite://segments-source.db
+          target: sqlite://segments-target.db
+          binary: target/release/trueup
+          fail-on-difference: "false"
+          comment: never
+          show-rows: "true"
+          args: --sample 0
+      - name: Confirm the fixture triggers attribution
+        env:
+          JSON: ${{ steps.opted-in-report.outputs.report-json }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          report = json.loads(Path(os.environ["JSON"]).read_text())
+          assert any(
+              item["value"] == "confidential-region"
+              for table in report["tables"]
+              for item in table.get("attribution", [])
+          )
+          PY

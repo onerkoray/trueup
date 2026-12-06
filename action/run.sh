@@ -65,6 +65,9 @@ args=(diff --format markdown --output "$md" --report-json "$json")
 [[ -n "${INPUT_PLAN:-}" ]] && args+=(--plan "$INPUT_PLAN")
 # User arguments: whitespace-split on purpose (no shell evaluation).
 read -r -a extra <<<"${INPUT_ARGS:-}" || true
+if [[ "${INPUT_SHOW_ROWS:-false}" != true && " ${extra[*]:-} " != *" --no-attribution "* ]]; then
+  args+=(--no-attribution)
+fi
 args+=(${extra[@]+"${extra[@]}"})
 
 set +e

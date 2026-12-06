@@ -180,6 +180,23 @@ impl SqliteConnection {
         blocking(&self.conn, move |c| Ok(c.query_row(&sql, [], |r| r.get(0))?)).await
     }
 
+    pub async fn value_counts(&mut self, table: &Table, col: &Column, limit: usize) -> Result<Vec<(Value, u64)>> {
+        let d = Dialect::Sqlite;
+        let ident = d.ident(&col.name);
+        let sql = format!(
+            "SELECT {ident}, count(*) FROM {} GROUP BY {ident} COLLATE BINARY ORDER BY 2 DESC LIMIT {limit}",
+            d.table(&table.name)
+        );
+        blocking(&self.conn, move |c| {
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt
+                .query_map([], |r| Ok((from_ref(r.get_ref(0)?), r.get::<_, i64>(1)?.max(0) as u64)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
     pub async fn boundaries(
         &mut self,
         table: &Table,

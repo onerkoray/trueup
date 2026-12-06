@@ -3,6 +3,7 @@
 //! Orchestration: pairs tables, streams both sides in key order, merges,
 //! compares, reports, and builds the synchronisation plan.
 
+pub mod attribution;
 pub mod report;
 
 use std::cmp::Ordering;
@@ -63,6 +64,8 @@ pub struct DiffOptions {
     pub segment_rows: u64,
     /// `bisect`: how many sub-ranges a differing range is split into.
     pub fanout: u64,
+    /// Report which column values concentrate the differences.
+    pub attribution: bool,
     /// `bisect`: parallel connection pairs (including the main pair). Only
     /// engines that can share one snapshot between connections (PostgreSQL)
     /// get extra connections; others use one.
@@ -95,6 +98,7 @@ impl Default for DiffOptions {
             segment_rows: 10_000,
             fanout: 32,
             jobs: 4,
+            attribution: true,
         }
     }
 }
@@ -332,11 +336,15 @@ struct TableDiff<'a> {
     column_changes: Vec<u64>,
     coercion_failures: Vec<u64>,
     shape: Option<PlanShape>,
+    tracker: Option<attribution::Tracker>,
     opts: &'a DiffOptions,
 }
 
 impl TableDiff<'_> {
-    fn only_in_source(&mut self, row: Vec<Value>, key: Vec<Value>, plan_budget: &mut usize) {
+    fn only_in_source(&mut self, cmp: &RowComparator, row: Vec<Value>, key: Vec<Value>, plan_budget: &mut usize) {
+        if let Some(tr) = self.tracker.as_mut() {
+            tr.record(cmp, &row);
+        }
         let r = &mut self.r;
         r.source_rows += 1;
         r.only_in_source += 1;
@@ -350,7 +358,10 @@ impl TableDiff<'_> {
         }
     }
 
-    fn only_in_target(&mut self, row: Vec<Value>, key: Vec<Value>, plan_budget: &mut usize) {
+    fn only_in_target(&mut self, cmp: &RowComparator, row: Vec<Value>, key: Vec<Value>, plan_budget: &mut usize) {
+        if let Some(tr) = self.tracker.as_mut() {
+            tr.record(cmp, &row);
+        }
         let r = &mut self.r;
         r.target_rows += 1;
         r.only_in_target += 1;
@@ -378,6 +389,9 @@ impl TableDiff<'_> {
         match cmp.compare(&lrow, &rrow, &mut self.coercion_failures) {
             trueup_core::RowOutcome::Equal => r.equal += 1,
             trueup_core::RowOutcome::Changed(cols) => {
+                if let Some(tr) = self.tracker.as_mut() {
+                    tr.record(cmp, &lrow);
+                }
                 r.changed += 1;
                 for &c in &cols {
                     self.column_changes[c] += 1;
@@ -444,12 +458,12 @@ async fn merge_range(
         match ord {
             Ordering::Less => {
                 let (row, key) = left.take().unwrap_or_default();
-                state.only_in_source(row, key, plan_budget);
+                state.only_in_source(cmp, row, key, plan_budget);
                 left = next_row(&mut ls, cmp, &mut lp, &s.name, "source").await?;
             }
             Ordering::Greater => {
                 let (row, key) = right.take().unwrap_or_default();
-                state.only_in_target(row, key, plan_budget);
+                state.only_in_target(cmp, row, key, plan_budget);
                 right = next_row(&mut rs, cmp, &mut rp, &t.name, "target").await?;
             }
             Ordering::Equal => {
@@ -692,6 +706,7 @@ async fn diff_table(
         coercion_failures: vec![0u64; names.len()],
         names,
         shape: opts.plan.then(|| PlanShape::new(t, cmp)),
+        tracker: opts.attribution.then(|| attribution::Tracker::new(cmp)),
         opts,
     };
     let blocker = match opts.strategy {
@@ -711,7 +726,11 @@ async fn diff_table(
             merge_range(source, target, s, t, cmp, &mut state, &KeyRange::all(), plan_budget).await?;
         }
     }
-    let TableDiff { mut r, names, column_changes, coercion_failures, shape, .. } = state;
+    let TableDiff { mut r, names, column_changes, coercion_failures, shape, tracker, .. } = state;
+    if let Some(tracker) = tracker {
+        let table_rows = r.source_rows + r.only_in_target;
+        r.attribution = attribution::attribute(source, target, s, t, cmp, tracker, table_rows).await?;
+    }
     r.column_changes = names.iter().cloned().zip(column_changes).filter(|(_, n)| *n > 0).collect();
     r.coercion_failures = names.iter().cloned().zip(coercion_failures).filter(|(_, n)| *n > 0).collect();
     r.elapsed_ms = started.elapsed().as_millis() as u64;

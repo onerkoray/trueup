@@ -283,6 +283,25 @@ impl PgConnection {
         Ok(self.client.query_one(&count_query(d, &d.table(&table.name), keys, range), &[]).await?.get(0))
     }
 
+    pub async fn value_counts(&mut self, table: &Table, col: &Column, limit: usize) -> Result<Vec<(Value, u64)>> {
+        let d = Dialect::Postgres;
+        let read = Read::for_column(col);
+        let ident = d.ident(&col.name);
+        let sql = format!(
+            "SELECT {}, count(*) FROM {} GROUP BY {ident} ORDER BY 2 DESC LIMIT {limit}",
+            read.expr(&ident),
+            d.table(&table.name)
+        );
+        let reads = [(read, col.type_name.clone())];
+        let rows = self.client.query(&sql, &[]).await?;
+        rows.iter()
+            .map(|r| {
+                let n: i64 = r.get(1);
+                Ok((decode_row(r, &reads)?.remove(0), n.max(0) as u64))
+            })
+            .collect()
+    }
+
     pub async fn boundaries(
         &mut self,
         table: &Table,

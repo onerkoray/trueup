@@ -97,6 +97,10 @@ struct DiffArgs {
     /// Write the report here instead of stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Do not look for column values that concentrate the differences
+    /// (saves one GROUP BY per candidate column on differing tables).
+    #[arg(long)]
+    no_attribution: bool,
     /// Also write the JSON report here (any --format).
     #[arg(long)]
     report_json: Option<PathBuf>,
@@ -276,6 +280,7 @@ async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
         },
         segment_rows: args.segment_rows,
         jobs: args.jobs.max(1),
+        attribution: !args.no_attribution,
         ..DiffOptions::default()
     };
     let mut source = Connection::open(&args.source).await.context("opening source")?;
