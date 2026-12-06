@@ -5,6 +5,11 @@
 - In-database row fingerprints (`FINGERPRINT_VERSION` 1): specification, Rust
   reference, SQL for PostgreSQL and MySQL/MariaDB, and a Rust-backed SQLite
   function. Key-range scans and segment boundaries in every connector.
+- `--strategy auto|stream|bisect` and `--segment-rows`: compare large tables
+  by fingerprinting key ranges inside both databases concurrently and
+  streaming only differing ranges (278 MiB → 1 MiB on a 2 M-row PostgreSQL
+  table with six differences). Reports show the strategy, segments and rows
+  transferred per table.
 - Cross-engine conformance suite: SQLite, PostgreSQL, MySQL and MariaDB, every
   pair, whole tables and segments, checked against the Rust reference.
 

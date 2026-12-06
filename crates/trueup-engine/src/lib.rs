@@ -10,12 +10,13 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use futures_util::StreamExt;
-use trueup_connect::{ConnectError, Connection, ExecReport, KeyRange, RowStream, validate_mysql_plan_table};
+use trueup_connect::{ConnectError, Connection, ExecReport, FpColumn, KeyRange, RowStream, validate_mysql_plan_table};
 use trueup_core::normalize::coerce;
 use trueup_core::row::{PairError, RowComparator};
 use trueup_core::{Catalog, LogicalType, Profile, Table, TableName, Value};
 use trueup_plan::{Endpoint, Plan, PlanColumn, PlanError, TablePlan, Update};
 use trueup_sql::Dialect;
+use trueup_sql::fingerprint::{key_rangeable, supported as fingerprint_supported};
 
 pub use report::{Report, TableReport, TableStatus};
 
@@ -55,6 +56,25 @@ pub struct DiffOptions {
     pub plan: bool,
     /// Stop collecting plan rows beyond this many changes (memory bound).
     pub max_plan_changes: usize,
+    /// How rows are compared.
+    pub strategy: Strategy,
+    /// `bisect`: stream a differing range once its larger side has at most
+    /// this many rows.
+    pub segment_rows: u64,
+    /// `bisect`: how many sub-ranges a differing range is split into.
+    pub fanout: u64,
+}
+
+/// Comparison strategy (ARCHITECTURE.md §7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Strategy {
+    /// Bisect where every column can be fingerprinted, stream otherwise.
+    #[default]
+    Auto,
+    /// Stream every row of both sides.
+    Stream,
+    /// Bisect; tables that cannot be bisected stream, with a note.
+    Bisect,
 }
 
 impl Default for DiffOptions {
@@ -67,6 +87,9 @@ impl Default for DiffOptions {
             sample: 5,
             plan: false,
             max_plan_changes: 1_000_000,
+            strategy: Strategy::Auto,
+            segment_rows: 10_000,
+            fanout: 32,
         }
     }
 }
@@ -274,6 +297,296 @@ impl PlanShape {
     }
 }
 
+/// Mutable state of one table's comparison, shared by every key range.
+struct TableDiff<'a> {
+    r: TableReport,
+    names: Vec<String>,
+    column_changes: Vec<u64>,
+    coercion_failures: Vec<u64>,
+    shape: Option<PlanShape>,
+    opts: &'a DiffOptions,
+}
+
+impl TableDiff<'_> {
+    fn only_in_source(&mut self, row: Vec<Value>, key: Vec<Value>, plan_budget: &mut usize) {
+        let r = &mut self.r;
+        r.source_rows += 1;
+        r.only_in_source += 1;
+        if r.samples.only_in_source.len() < self.opts.sample {
+            r.samples.only_in_source.push(key);
+        }
+        if let Some(sh) = self.shape.as_mut().filter(|_| *plan_budget > 0) {
+            *plan_budget -= 1;
+            let row = sh.project_source(&row, &self.opts.profile);
+            sh.tp.inserts.push(row);
+        }
+    }
+
+    fn only_in_target(&mut self, row: Vec<Value>, key: Vec<Value>, plan_budget: &mut usize) {
+        let r = &mut self.r;
+        r.target_rows += 1;
+        r.only_in_target += 1;
+        if r.samples.only_in_target.len() < self.opts.sample {
+            r.samples.only_in_target.push(key);
+        }
+        if let Some(sh) = self.shape.as_mut().filter(|_| *plan_budget > 0) {
+            *plan_budget -= 1;
+            let row = sh.project(&row);
+            sh.tp.deletes.push(row);
+        }
+    }
+
+    fn both(
+        &mut self,
+        cmp: &RowComparator,
+        lrow: Vec<Value>,
+        rrow: Vec<Value>,
+        key: Vec<Value>,
+        plan_budget: &mut usize,
+    ) {
+        let r = &mut self.r;
+        r.source_rows += 1;
+        r.target_rows += 1;
+        match cmp.compare(&lrow, &rrow, &mut self.coercion_failures) {
+            trueup_core::RowOutcome::Equal => r.equal += 1,
+            trueup_core::RowOutcome::Changed(cols) => {
+                r.changed += 1;
+                for &c in &cols {
+                    self.column_changes[c] += 1;
+                }
+                if r.samples.changed.len() < self.opts.sample {
+                    r.samples.changed.push(report::ChangedRow {
+                        key,
+                        columns: cols
+                            .iter()
+                            .map(|&c| (self.names[c].clone(), lrow[c].clone(), rrow[c].clone()))
+                            .collect(),
+                    });
+                }
+                if let Some(sh) = self.shape.as_mut().filter(|_| *plan_budget > 0) {
+                    let old = sh.project(&rrow);
+                    let src = sh.project_source(&lrow, &self.opts.profile);
+                    let changed: Vec<usize> = cols.iter().filter_map(|&c| sh.map[c]).collect();
+                    if !changed.is_empty() {
+                        *plan_budget -= 1;
+                        let mut new = old.clone();
+                        for &c in &changed {
+                            new[c] = src[c].clone();
+                        }
+                        sh.tp.updates.push(Update { old, new, changed });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Streams both sides of `range` and merges them (the `stream` strategy,
+/// and the leaves of `bisect`).
+#[allow(clippy::too_many_arguments)]
+async fn merge_range(
+    source: &mut Connection,
+    target: &mut Connection,
+    s: &Table,
+    t: &Table,
+    cmp: &RowComparator,
+    state: &mut TableDiff<'_>,
+    range: &KeyRange,
+    plan_budget: &mut usize,
+) -> Result<()> {
+    let names = cmp.column_names();
+    // Ranges are kept in source terms; only the target needs converting.
+    let target_range = align_range(range, s, t, cmp);
+    let mut ls = source.scan(s, &names, cmp.key_len(), range).await?;
+    let mut rs = target.scan(t, &names, cmp.key_len(), &target_range).await?;
+    let (mut lp, mut rp) = (None, None);
+    let mut left = next_row(&mut ls, cmp, &mut lp, &s.name, "source").await?;
+    let mut right = next_row(&mut rs, cmp, &mut rp, &t.name, "target").await?;
+    loop {
+        let ord = match (&left, &right) {
+            (None, None) => break,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some((_, a)), Some((_, b))) => cmp.cmp_keys(a, b),
+        };
+        state.r.rows_streamed += match ord {
+            Ordering::Equal => 2,
+            _ => 1,
+        };
+        match ord {
+            Ordering::Less => {
+                let (row, key) = left.take().unwrap_or_default();
+                state.only_in_source(row, key, plan_budget);
+                left = next_row(&mut ls, cmp, &mut lp, &s.name, "source").await?;
+            }
+            Ordering::Greater => {
+                let (row, key) = right.take().unwrap_or_default();
+                state.only_in_target(row, key, plan_budget);
+                right = next_row(&mut rs, cmp, &mut rp, &t.name, "target").await?;
+            }
+            Ordering::Equal => {
+                let (lrow, key) = left.take().unwrap_or_default();
+                let (rrow, _) = right.take().unwrap_or_default();
+                state.both(cmp, lrow, rrow, key, plan_budget);
+                left = next_row(&mut ls, cmp, &mut lp, &s.name, "source").await?;
+                right = next_row(&mut rs, cmp, &mut rp, &t.name, "target").await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ranges are kept in source terms; coerce bounds to the other side's key
+/// types so each engine compares like with like.
+fn align_range(range: &KeyRange, from: &Table, to: &Table, cmp: &RowComparator) -> KeyRange {
+    let convert = |values: &Vec<Value>| -> Vec<Value> {
+        values
+            .iter()
+            .zip(cmp.key_names())
+            .map(|(v, name)| {
+                let (Some(f), Some(t)) = (from.column(&name), to.column(&name)) else { return v.clone() };
+                if f.logical == t.logical {
+                    v.clone()
+                } else {
+                    coerce(v, t.logical, cmp.profile()).unwrap_or_else(|_| v.clone())
+                }
+            })
+            .collect()
+    };
+    KeyRange { lo: range.lo.as_ref().map(convert), hi: range.hi.as_ref().map(convert) }
+}
+
+fn fp_columns<'a>(table: &'a Table, cmp: &RowComparator) -> Option<Vec<FpColumn<'a>>> {
+    cmp.columns()
+        .iter()
+        .map(|p| {
+            let c = table.column(&p.name)?;
+            Some(FpColumn { name: &c.name, side: c.logical, type_name: &c.type_name, rule: p.rule })
+        })
+        .collect()
+}
+
+/// Why a table cannot be bisected, if it cannot.
+fn bisect_blocker(
+    source: &Connection,
+    target: &Connection,
+    s: &Table,
+    t: &Table,
+    cmp: &RowComparator,
+) -> Option<String> {
+    for name in cmp.key_names() {
+        for (side, table) in [("source", s), ("target", t)] {
+            let rangeable = table.column(&name).is_some_and(|c| key_rangeable(c.logical));
+            if !rangeable {
+                return Some(format!("{side} key column {name} cannot be range-restricted"));
+            }
+        }
+    }
+    for (conn, table) in [(source, s), (target, t)] {
+        let Some(cols) = fp_columns(table, cmp) else { return Some("column metadata missing".into()) };
+        if let Some(c) =
+            cols.iter().find(|c| !fingerprint_supported(conn.dialect(), std::slice::from_ref(*c), cmp.profile()))
+        {
+            return Some(format!(
+                "column {} ({:?} compared as {:?}) cannot be fingerprinted on {}",
+                c.name,
+                c.side,
+                c.rule.compare_as,
+                conn.engine()
+            ));
+        }
+    }
+    None
+}
+
+/// A key range still to be compared, with each side's row count in it.
+struct Pending {
+    range: KeyRange,
+    source_rows: u64,
+    target_rows: u64,
+}
+
+/// Splits ranges into segments, fingerprints all segments of a range in one
+/// pass per side (both sides concurrently), and descends only into segments
+/// whose fingerprints differ. Segments small enough are merged row by row.
+#[allow(clippy::too_many_arguments)]
+async fn bisect(
+    source: &mut Connection,
+    target: &mut Connection,
+    s: &Table,
+    t: &Table,
+    cmp: &RowComparator,
+    state: &mut TableDiff<'_>,
+    plan_budget: &mut usize,
+) -> Result<()> {
+    let keys = cmp.key_names();
+    let (sc, tc) = match (fp_columns(s, cmp), fp_columns(t, cmp)) {
+        (Some(a), Some(b)) => (a, b),
+        _ => return Err(ConnectError::Unsupported("column metadata missing".into()).into()),
+    };
+    let leaf = state.opts.segment_rows.max(1);
+    let fanout = state.opts.fanout.max(2);
+    let all = KeyRange::all();
+    let (source_rows, target_rows) =
+        futures_util::future::try_join(source.count(s, &keys, &all), target.count(t, &keys, &all)).await?;
+    // Depth-first in key order keeps the work list small.
+    let mut work = vec![Pending { range: all, source_rows, target_rows }];
+    while let Some(p) = work.pop() {
+        let larger = p.source_rows.max(p.target_rows);
+        if larger <= leaf {
+            merge_range(source, target, s, t, cmp, state, &p.range, plan_budget).await?;
+            continue;
+        }
+        let step = larger.div_ceil(fanout).max(leaf / 4).max(1);
+        // Boundaries from the larger side, kept in source terms.
+        let bounds = if p.source_rows >= p.target_rows {
+            source.boundaries(s, &keys, &p.range, step).await?
+        } else {
+            let b = target.boundaries(t, &keys, &align_range(&p.range, s, t, cmp), step).await?;
+            b.into_iter()
+                .map(|k| align_range(&KeyRange { lo: Some(k), hi: None }, t, s, cmp).lo.unwrap_or_default())
+                .collect()
+        };
+        state.r.rows_streamed += bounds.len() as u64;
+        if bounds.is_empty() {
+            merge_range(source, target, s, t, cmp, state, &p.range, plan_budget).await?;
+            continue;
+        }
+        let target_range = align_range(&p.range, s, t, cmp);
+        let target_bounds: Vec<Vec<Value>> = bounds
+            .iter()
+            .map(|b| align_range(&KeyRange { lo: Some(b.clone()), hi: None }, s, t, cmp).lo.unwrap_or_default())
+            .collect();
+        let (fs, ft) = futures_util::future::try_join(
+            source.fingerprints(s, &sc, &keys, &p.range, &bounds, cmp.profile()),
+            target.fingerprints(t, &tc, &keys, &target_range, &target_bounds, cmp.profile()),
+        )
+        .await?;
+        let fs = fs.ok_or_else(|| ConnectError::Unsupported(format!("cannot fingerprint {}", s.name)))?;
+        let ft = ft.ok_or_else(|| ConnectError::Unsupported(format!("cannot fingerprint {}", t.name)))?;
+        state.r.segments += fs.len() as u64;
+        let mut edges = Vec::with_capacity(bounds.len() + 2);
+        edges.push(p.range.lo.clone());
+        edges.extend(bounds.into_iter().map(Some));
+        edges.push(p.range.hi.clone());
+        // Push in reverse so the lowest segment is processed first.
+        for (i, w) in edges.windows(2).enumerate().rev() {
+            if fs[i] == ft[i] {
+                state.r.equal += fs[i].rows;
+                state.r.source_rows += fs[i].rows;
+                state.r.target_rows += ft[i].rows;
+            } else {
+                work.push(Pending {
+                    range: KeyRange { lo: w[0].clone(), hi: w[1].clone() },
+                    source_rows: fs[i].rows,
+                    target_rows: ft[i].rows,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn diff_table(
     source: &mut Connection,
     target: &mut Connection,
@@ -290,95 +603,32 @@ async fn diff_table(
     r.source_only_columns = cmp.source_only_columns.clone();
     r.target_only_columns = cmp.target_only_columns.clone();
     let names = cmp.column_names();
-    let mut shape = opts.plan.then(|| PlanShape::new(t, cmp));
-    let profile = &opts.profile;
-
-    let mut column_changes = vec![0u64; names.len()];
-    let mut coercion_failures = vec![0u64; names.len()];
-    let mut ls = source.scan(s, &names, cmp.key_len(), &KeyRange::all()).await?;
-    let mut rs = target.scan(t, &names, cmp.key_len(), &KeyRange::all()).await?;
-    let (mut lp, mut rp) = (None, None);
-    let mut left = next_row(&mut ls, cmp, &mut lp, &s.name, "source").await?;
-    let mut right = next_row(&mut rs, cmp, &mut rp, &t.name, "target").await?;
-    loop {
-        let ord = match (&left, &right) {
-            (None, None) => break,
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (Some((_, a)), Some((_, b))) => cmp.cmp_keys(a, b),
-        };
-        match ord {
-            Ordering::Less => {
-                let (row, key) = left.take().unwrap_or_default();
-                r.source_rows += 1;
-                r.only_in_source += 1;
-                if r.samples.only_in_source.len() < opts.sample {
-                    r.samples.only_in_source.push(key);
-                }
-                if let Some(sh) = shape.as_mut().filter(|_| *plan_budget > 0) {
-                    *plan_budget -= 1;
-                    let row = sh.project_source(&row, profile);
-                    sh.tp.inserts.push(row);
-                }
-                left = next_row(&mut ls, cmp, &mut lp, &s.name, "source").await?;
+    let mut state = TableDiff {
+        r,
+        column_changes: vec![0u64; names.len()],
+        coercion_failures: vec![0u64; names.len()],
+        names,
+        shape: opts.plan.then(|| PlanShape::new(t, cmp)),
+        opts,
+    };
+    let blocker = match opts.strategy {
+        Strategy::Stream => Some("--strategy stream".to_owned()),
+        Strategy::Auto | Strategy::Bisect => bisect_blocker(source, target, s, t, cmp),
+    };
+    match blocker {
+        None => {
+            state.r.strategy = "bisect".into();
+            bisect(source, target, s, t, cmp, &mut state, plan_budget).await?;
+        }
+        Some(reason) => {
+            state.r.strategy = "stream".into();
+            if opts.strategy == Strategy::Bisect {
+                state.r.strategy_note = Some(reason);
             }
-            Ordering::Greater => {
-                let (row, key) = right.take().unwrap_or_default();
-                r.target_rows += 1;
-                r.only_in_target += 1;
-                if r.samples.only_in_target.len() < opts.sample {
-                    r.samples.only_in_target.push(key);
-                }
-                if let Some(sh) = shape.as_mut().filter(|_| *plan_budget > 0) {
-                    *plan_budget -= 1;
-                    let row = sh.project(&row);
-                    sh.tp.deletes.push(row);
-                }
-                right = next_row(&mut rs, cmp, &mut rp, &t.name, "target").await?;
-            }
-            Ordering::Equal => {
-                let (lrow, key) = left.take().unwrap_or_default();
-                let (rrow, _) = right.take().unwrap_or_default();
-                r.source_rows += 1;
-                r.target_rows += 1;
-                match cmp.compare(&lrow, &rrow, &mut coercion_failures) {
-                    trueup_core::RowOutcome::Equal => r.equal += 1,
-                    trueup_core::RowOutcome::Changed(cols) => {
-                        r.changed += 1;
-                        for &c in &cols {
-                            column_changes[c] += 1;
-                        }
-                        if r.samples.changed.len() < opts.sample {
-                            r.samples.changed.push(report::ChangedRow {
-                                key,
-                                columns: cols
-                                    .iter()
-                                    .map(|&c| (names[c].clone(), lrow[c].clone(), rrow[c].clone()))
-                                    .collect(),
-                            });
-                        }
-                        if let Some(sh) = shape.as_mut().filter(|_| *plan_budget > 0) {
-                            let old = sh.project(&rrow);
-                            let src = sh.project_source(&lrow, profile);
-                            let changed: Vec<usize> = cols.iter().filter_map(|&c| sh.map[c]).collect();
-                            if !changed.is_empty() {
-                                *plan_budget -= 1;
-                                let mut new = old.clone();
-                                for &c in &changed {
-                                    new[c] = src[c].clone();
-                                }
-                                sh.tp.updates.push(Update { old, new, changed });
-                            }
-                        }
-                    }
-                }
-                left = next_row(&mut ls, cmp, &mut lp, &s.name, "source").await?;
-                right = next_row(&mut rs, cmp, &mut rp, &t.name, "target").await?;
-            }
+            merge_range(source, target, s, t, cmp, &mut state, &KeyRange::all(), plan_budget).await?;
         }
     }
-    drop(ls);
-    drop(rs);
+    let TableDiff { mut r, names, column_changes, coercion_failures, shape, .. } = state;
     r.column_changes = names.iter().cloned().zip(column_changes).filter(|(_, n)| *n > 0).collect();
     r.coercion_failures = names.iter().cloned().zip(coercion_failures).filter(|(_, n)| *n > 0).collect();
     r.elapsed_ms = started.elapsed().as_millis() as u64;

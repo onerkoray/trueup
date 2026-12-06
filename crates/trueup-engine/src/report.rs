@@ -55,6 +55,18 @@ pub struct TableReport {
     pub coercion_failures: Vec<(String, u64)>,
     pub samples: Samples,
     pub elapsed_ms: u64,
+    /// `stream` or `bisect`.
+    #[serde(default)]
+    pub strategy: String,
+    /// Why `--strategy bisect` fell back to streaming this table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy_note: Option<String>,
+    /// Key ranges fingerprinted on both sides (`bisect`).
+    #[serde(default)]
+    pub segments: u64,
+    /// Rows that crossed the network (both sides, including boundary keys).
+    #[serde(default)]
+    pub rows_streamed: u64,
 }
 
 impl TableReport {
@@ -76,6 +88,10 @@ impl TableReport {
             coercion_failures: vec![],
             samples: Samples::default(),
             elapsed_ms: 0,
+            strategy: String::new(),
+            strategy_note: None,
+            segments: 0,
+            rows_streamed: 0,
         }
     }
 
@@ -164,6 +180,19 @@ impl Report {
             );
             for (c, n) in &t.column_changes {
                 let _ = writeln!(s, "{:<width$}    · {c}: {n} row(s) differ", "");
+            }
+            if t.strategy == "bisect" {
+                let _ = writeln!(
+                    s,
+                    "{:<width$}    · bisect: {} segment(s), {} of {} row(s) streamed",
+                    "",
+                    t.segments,
+                    t.rows_streamed,
+                    t.source_rows + t.target_rows
+                );
+            }
+            if let Some(note) = &t.strategy_note {
+                let _ = writeln!(s, "{:<width$}    ! streamed: {note}", "");
             }
             for (c, n) in &t.coercion_failures {
                 let _ = writeln!(s, "{:<width$}    ! {c}: {n} value(s) could not be read as a common type", "");

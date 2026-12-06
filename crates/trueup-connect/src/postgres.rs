@@ -7,14 +7,11 @@ use tokio_postgres::config::SslMode;
 use tokio_postgres::types::{Oid, ToSql};
 use tokio_postgres::{Client, Config, NoTls, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
-use trueup_core::fingerprint::SegmentFingerprint;
 use trueup_core::{Catalog, Column, Decimal, ForeignKey, LogicalType, Profile, Table, TableName, Value};
-use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, boundary_query, segment_query};
+use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, boundary_query, count_query, segment_query};
 use trueup_sql::{Dialect, Statement};
 
-use crate::{
-    ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, parse_fingerprint, range_filter, redact,
-};
+use crate::{BucketRow, ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, range_filter, redact};
 
 #[derive(Debug)]
 pub struct PgConnection {
@@ -223,21 +220,26 @@ impl PgConnection {
         Ok(stream.boxed())
     }
 
-    pub async fn fingerprint(
+    pub async fn fingerprints(
         &mut self,
         table: &Table,
         columns: &[FpColumn<'_>],
         keys: &[KeyColumn<'_>],
         range: &KeyRange,
+        bounds: &[Vec<Value>],
         profile: &Profile,
-    ) -> Result<Option<SegmentFingerprint>> {
+    ) -> Result<Option<Vec<BucketRow>>> {
         let d = Dialect::Postgres;
-        let Some(sql) = segment_query(d, &d.table(&table.name), columns, keys, range, profile) else {
+        let Some(sql) = segment_query(d, &d.table(&table.name), columns, keys, range, bounds, profile) else {
             return Ok(None);
         };
-        let row = self.client.query_one(&sql, &[]).await?;
-        let (rows, hi, lo): (String, Option<String>, Option<String>) = (row.get(0), row.get(1), row.get(2));
-        parse_fingerprint(&rows, hi.as_deref(), lo.as_deref()).map(Some)
+        let rows = self.client.query(&sql, &[]).await?;
+        Ok(Some(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect()))
+    }
+
+    pub async fn count(&mut self, table: &Table, keys: &[KeyColumn<'_>], range: &KeyRange) -> Result<String> {
+        let d = Dialect::Postgres;
+        Ok(self.client.query_one(&count_query(d, &d.table(&table.name), keys, range), &[]).await?.get(0))
     }
 
     pub async fn boundaries(

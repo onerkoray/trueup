@@ -9,13 +9,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_util::StreamExt;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
-use trueup_core::fingerprint::{SegmentFingerprint, row_digest64};
+use trueup_core::fingerprint::row_digest64;
 use trueup_core::normalize::{ColumnRule, prepare};
 use trueup_core::{Catalog, Column, ForeignKey, LogicalType, Profile, Table, TableName, Value};
-use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, SQLITE_FUNCTION, boundary_query, segment_query};
+use trueup_sql::fingerprint::{
+    FpColumn, KeyColumn, KeyRange, SQLITE_FUNCTION, boundary_query, count_query, segment_query,
+};
 use trueup_sql::{Dialect, Statement};
 
-use crate::{ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, parse_fingerprint, range_filter};
+use crate::{BucketRow, ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, range_filter};
 
 const BATCH: usize = 1024;
 
@@ -132,16 +134,17 @@ impl SqliteConnection {
 
     /// Registers `trueup_fp` with the column rules of this query, so SQLite
     /// computes fingerprints with the Rust reference implementation itself.
-    pub async fn fingerprint(
+    pub async fn fingerprints(
         &mut self,
         table: &Table,
         columns: &[FpColumn<'_>],
         keys: &[KeyColumn<'_>],
         range: &KeyRange,
+        bounds: &[Vec<Value>],
         profile: &Profile,
-    ) -> Result<Option<SegmentFingerprint>> {
+    ) -> Result<Option<Vec<BucketRow>>> {
         let d = Dialect::Sqlite;
-        let Some(sql) = segment_query(d, &d.table(&table.name), columns, keys, range, profile) else {
+        let Some(sql) = segment_query(d, &d.table(&table.name), columns, keys, range, bounds, profile) else {
             return Ok(None);
         };
         let rules: Vec<ColumnRule> = columns.iter().map(|c| c.rule).collect();
@@ -162,11 +165,19 @@ impl SqliteConnection {
                     Ok(row_digest64(&prepared).map(|d| d as i64))
                 },
             )?;
-            let (rows, hi, lo): (String, Option<String>, Option<String>) =
-                c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            parse_fingerprint(&rows, hi.as_deref(), lo.as_deref()).map(Some)
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<Vec<BucketRow>>>()?;
+            Ok(Some(rows))
         })
         .await
+    }
+
+    pub async fn count(&mut self, table: &Table, keys: &[KeyColumn<'_>], range: &KeyRange) -> Result<String> {
+        let d = Dialect::Sqlite;
+        let sql = count_query(d, &d.table(&table.name), keys, range);
+        blocking(&self.conn, move |c| Ok(c.query_row(&sql, [], |r| r.get(0))?)).await
     }
 
     pub async fn boundaries(

@@ -26,7 +26,7 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 
 ## v0.3 — scale
 
-- `bisect` strategy: in-database segment fingerprints per dialect, gated by
+- [x] `bisect` strategy: in-database segment fingerprints per dialect, gated by
   the conformance suite
 - Parallel table and segment workers sharing one exported snapshot
 - PostgreSQL `COPY … (FORMAT binary)` scan path

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use trueup_connect::Connection;
 use trueup_core::{FloatMode, Precision, Profile, TableName};
-use trueup_engine::{ApplyOptions, DiffOptions, apply, diff};
+use trueup_engine::{ApplyOptions, DiffOptions, Strategy, apply, diff};
 use trueup_plan::Plan;
 use trueup_sql::{Dialect, render_script};
 
@@ -82,9 +82,24 @@ struct DiffArgs {
     /// Stop collecting plan rows after this many changes.
     #[arg(long, default_value_t = 1_000_000)]
     max_plan_changes: usize,
+    /// auto: fingerprint key ranges inside each database and stream only the
+    /// ranges that differ, where every column allows it; stream: move every
+    /// row; bisect: like auto, but say why a table had to stream.
+    #[arg(long, value_enum, default_value_t = StrategyArg::Auto)]
+    strategy: StrategyArg,
+    /// Bisect: stream a differing range once it has at most this many rows.
+    #[arg(long, default_value_t = 10_000)]
+    segment_rows: u64,
     /// Write the report here instead of stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum StrategyArg {
+    Auto,
+    Stream,
+    Bisect,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -247,6 +262,13 @@ async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
         sample: args.sample,
         plan: args.plan.is_some(),
         max_plan_changes: args.max_plan_changes,
+        strategy: match args.strategy {
+            StrategyArg::Auto => Strategy::Auto,
+            StrategyArg::Stream => Strategy::Stream,
+            StrategyArg::Bisect => Strategy::Bisect,
+        },
+        segment_rows: args.segment_rows,
+        ..DiffOptions::default()
     };
     let mut source = Connection::open(&args.source).await.context("opening source")?;
     let mut target = Connection::open(&args.target).await.context("opening target")?;

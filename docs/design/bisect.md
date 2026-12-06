@@ -1,7 +1,7 @@
 # Design: in-database fingerprints and bisection
 
-Status: fingerprints and the conformance suite are implemented (v0.3.0-dev);
-the `bisect` strategy builds on them.
+Status: implemented (v0.3.0-dev): fingerprints, conformance suite and the
+`bisect` strategy, which `--strategy auto` (the default) uses where possible.
 
 ## Problem
 
@@ -80,17 +80,50 @@ itself under `strict`, that
 It already caught one real bug while being written: `CASE WHEN b THEN '1'
 ELSE '0' END` maps NULL to `0`, which would have made `NULL` and `false` equal.
 
-## Bisection (next)
+## Bisection
 
-1. `count` and boundaries: every *k*-th key from the source
-   (`row_number() OVER (ORDER BY key)`, an index-only scan), *k* chosen so a
-   level has ~32 segments.
-2. Fingerprint each segment on both sides; equal segments are counted as
-   equal rows without transferring them.
-3. A differing segment either streams (≤ `--segment-rows`, default 10 000
-   rows on the larger side) through the existing merge-join, which keeps the
-   order verification and builds plan rows, or is split again.
-4. Key ranges use the same binary ordering as the merge (`COLLATE "C"`,
-   `BINARY`); keys of other types disable bisection for that table.
-5. The report records, per table, the strategy used and rows transferred
-   versus rows compared.
+1. Count both sides of the table (concurrently).
+2. If the larger side has at most `--segment-rows` rows (default 10 000),
+   stream the range through the merge-join, which keeps the order
+   verification and builds plan rows.
+3. Otherwise take every *k*-th key from the larger side
+   (`row_number() OVER (ORDER BY key)`, an index-only scan), *k* chosen for
+   about 32 segments, and fingerprint **all** segments in one pass per side
+   (`GROUP BY` over a `CASE` bucket), both databases at the same time.
+4. Equal segments count as equal rows without transferring them; differing
+   segments go back to step 2 with the counts their fingerprints carry.
+
+Range bounds are kept in source terms and coerced to the target's key types
+per query. Key ranges use the merge's binary order (`COLLATE "C"`, `BINARY`);
+tables whose key columns cannot be range-restricted, or whose columns cannot
+be fingerprinted, stream.
+
+Each value expression is computed once in a derived table that the planner
+may not flatten (`OFFSET 0` on PostgreSQL, a `LIMIT` on MySQL/MariaDB);
+without it PostgreSQL inlined every expression three times and the pass took
+almost three times as long.
+
+### Measured
+
+PostgreSQL 17, one 2-core machine, `orders` with 2 000 000 rows (bigint key,
+text, numeric, timestamptz, boolean), target differing in 3 updates,
+2 deletes and 1 insert:
+
+| | stream | auto / bisect |
+|---|---|---|
+| bytes sent by PostgreSQL | 278 MiB | 1 MiB |
+| rows transferred | 3 999 999 | 20 127 |
+| report and plan | | identical |
+
+On this machine both databases share two cores and the network is free, so
+streaming finishes first (7 s vs 10.6 s). Bisection pays off when the
+network, not the database, is the bottleneck. Parallel segment workers on
+an exported snapshot are the next step (ROADMAP v0.3).
+
+### Tests
+
+`crates/trueup-engine/tests/bisect.rs` compares `stream` and `bisect` on a
+40 000-row table with a composite text/integer key across SQLite, PostgreSQL,
+MySQL and MariaDB pairs: identical counts, column changes and plans, under
+10 % of the rows transferred, a clean re-diff after applying the plan, and a
+reasoned fallback for unfingerprintable tables.
