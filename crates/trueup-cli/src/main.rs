@@ -97,6 +97,9 @@ struct DiffArgs {
     /// Write the report here instead of stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
+    /// Also write the JSON report here (any --format).
+    #[arg(long)]
+    report_json: Option<PathBuf>,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -286,6 +289,9 @@ async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
     match &args.output {
         Some(path) => std::fs::write(path, rendered).with_context(|| format!("writing {}", path.display()))?,
         None => print!("{rendered}"),
+    }
+    if let Some(path) = &args.report_json {
+        std::fs::write(path, outcome.report.to_json() + "\n").with_context(|| format!("writing {}", path.display()))?;
     }
     if let (Some(path), Some(plan)) = (&args.plan, &outcome.plan) {
         std::fs::write(path, plan.to_json()).with_context(|| format!("writing {}", path.display()))?;
