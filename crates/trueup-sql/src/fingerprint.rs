@@ -5,8 +5,10 @@
 //! suite (`crates/trueup-engine/tests/conformance.rs`) checks that both
 //! produce identical segment fingerprints on every engine.
 
+use std::fmt::Write as _;
 use trueup_core::fingerprint::{rule_supported, side_supported};
 use trueup_core::normalize::ColumnRule;
+
 use trueup_core::{LogicalType, Profile, Value};
 
 use crate::{Dialect, mysql_text_bytes};
@@ -127,8 +129,18 @@ fn value_expr(d: Dialect, c: &FpColumn<'_>, profile: &Profile) -> Option<String>
             }
             (L::Bytes, L::Bytes) => format!("encode({id}, 'hex')"),
             (L::Date, L::Date) => format!("({id} - DATE '1970-01-01')::text"),
-            (L::Time, L::Time) | (L::Timestamp | L::TimestampTz, L::Timestamp | L::TimestampTz) => {
-                format!("(floor(extract(epoch from {id}) * 1000000000 / {p}) * {p})::text")
+            (L::Time, L::Time) => format!("(floor(extract(epoch from {id}) * 1000000000 / {p}) * {p})::text"),
+            (L::Timestamp | L::TimestampTz, L::Timestamp | L::TimestampTz) => {
+                // PostgreSQL stores microseconds, so at micro- or nanosecond
+                // precision integer arithmetic is exact (and much cheaper than
+                // numeric floor). Infinities keep their text form, which is
+                // what trueup reads for them.
+                let exact = if p <= 1000 {
+                    format!("((extract(epoch from {id}) * 1000000)::bigint * 1000)::text")
+                } else {
+                    format!("(floor(extract(epoch from {id}) * 1000000000 / {p}) * {p})::text")
+                };
+                format!("CASE WHEN isfinite({id}) THEN {exact} ELSE {id}::text END")
             }
             (L::Uuid, L::Uuid) => format!("replace({id}::text, '-', '')"),
             (L::Uuid, L::Text) => format!("lower(replace({id}, '-', ''))"),
@@ -172,17 +184,25 @@ fn value_expr(d: Dialect, c: &FpColumn<'_>, profile: &Profile) -> Option<String>
 
 /// SQL producing `field(v)` for one column on one side.
 pub fn field_expr(d: Dialect, c: &FpColumn<'_>, profile: &Profile) -> Option<String> {
+    let v = checked_value_expr(d, c, profile)?;
+    Some(wrap_field(d, &v))
+}
+
+fn checked_value_expr(d: Dialect, c: &FpColumn<'_>, profile: &Profile) -> Option<String> {
     if !rule_supported(&c.rule, profile) || !side_supported(c.side, &c.rule, profile) {
         return None;
     }
-    let v = value_expr(d, c, profile)?;
-    Some(match d {
+    value_expr(d, c, profile)
+}
+
+/// `field(v)` around an expression (or a column of a derived table).
+fn wrap_field(d: Dialect, v: &str) -> String {
+    match d {
         Dialect::Postgres => {
             format!("CASE WHEN {v} IS NULL THEN 'N' ELSE 'V' || octet_length({v})::text || ':' || {v} END")
         }
-        Dialect::Mysql => format!("IF({v} IS NULL, 'N', CONCAT('V', LENGTH({v}), ':', {v}))"),
-        Dialect::Sqlite => return None,
-    })
+        _ => format!("IF({v} IS NULL, 'N', CONCAT('V', LENGTH({v}), ':', {v}))"),
+    }
 }
 
 /// Whether every column can be fingerprinted on this side.
@@ -195,7 +215,10 @@ pub fn supported(d: Dialect, columns: &[FpColumn<'_>], profile: &Profile) -> boo
     }
 }
 
-/// `SELECT rows, Σhi, Σlo` over a key range; all three as text. `None` if a
+/// One pass over `range` that fingerprints every sub-range between
+/// `bounds` (ascending, inside `range`): returns rows
+/// `(bucket, rows, Σhi, Σlo)` as text, bucket `i` covering
+/// `[bounds[i-1], bounds[i])`. Empty buckets return no row. `None` if a
 /// column cannot be fingerprinted on this side.
 pub fn segment_query(
     d: Dialect,
@@ -203,40 +226,82 @@ pub fn segment_query(
     columns: &[FpColumn<'_>],
     keys: &[KeyColumn<'_>],
     range: &KeyRange,
+    bounds: &[Vec<Value>],
     profile: &Profile,
 ) -> Option<String> {
     if !supported(d, columns, profile) {
         return None;
     }
     let filter = range_predicate(d, keys, range).map(|p| format!(" WHERE {p}")).unwrap_or_default();
+    let bucket = bucket_expr(d, keys, bounds);
+    // Each value expression is evaluated once, in a derived table the
+    // planner may not flatten (`OFFSET 0` / `LIMIT`), otherwise it would
+    // inline every expression three times; the outer query wraps and hashes.
+    let values: Option<Vec<String>> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| checked_value_expr(d, c, profile).map(|v| format!("{v} AS v{i}")))
+        .collect();
+    let fields = |d| (0..columns.len()).map(|i| wrap_field(d, &format!("v{i}"))).collect::<Vec<_>>();
     Some(match d {
         Dialect::Postgres => {
-            let fields: Option<Vec<String>> = columns.iter().map(|c| field_expr(d, c, profile)).collect();
-            let row = fields?.join(" || ");
+            let values = values?.join(", ");
+            let row = fields(d).join(" || ");
             format!(
-                "SELECT count(*)::text, sum(('x' || substr(h, 1, 8))::bit(32)::bigint)::text, \
+                "SELECT b::text, count(*)::text, sum(('x' || substr(h, 1, 8))::bit(32)::bigint)::text, \
                  sum(('x' || substr(h, 9, 8))::bit(32)::bigint)::text \
-                 FROM (SELECT md5({row}) AS h FROM {table}{filter}) AS fp"
+                 FROM (SELECT b, md5({row}) AS h FROM (SELECT {bucket} AS b, {values} FROM {table}{filter} OFFSET 0) \
+                 AS vals) AS fp GROUP BY b"
             )
         }
         Dialect::Mysql => {
-            let fields: Option<Vec<String>> = columns.iter().map(|c| field_expr(d, c, profile)).collect();
-            let row = format!("CONVERT(CONCAT({}) USING utf8mb4)", fields?.join(", "));
+            let values = values?.join(", ");
+            let row = format!("CONVERT(CONCAT({}) USING utf8mb4)", fields(d).join(", "));
             format!(
-                "SELECT CAST(COUNT(*) AS CHAR), CAST(SUM(CAST(CONV(SUBSTRING(h, 1, 8), 16, 10) AS UNSIGNED)) AS CHAR), \
+                "SELECT CAST(b AS CHAR), CAST(COUNT(*) AS CHAR), \
+                 CAST(SUM(CAST(CONV(SUBSTRING(h, 1, 8), 16, 10) AS UNSIGNED)) AS CHAR), \
                  CAST(SUM(CAST(CONV(SUBSTRING(h, 9, 8), 16, 10) AS UNSIGNED)) AS CHAR) \
-                 FROM (SELECT MD5({row}) AS h FROM {table}{filter}) AS fp"
+                 FROM (SELECT b, MD5({row}) AS h FROM (SELECT {bucket} AS b, {values} FROM {table}{filter} \
+                 LIMIT 18446744073709551615) AS vals) AS fp GROUP BY b"
             )
         }
         Dialect::Sqlite => {
             let args: Vec<String> = columns.iter().map(|c| d.ident(c.name)).collect();
             format!(
-                "SELECT CAST(count(*) AS TEXT), CAST(sum((h >> 32) & 4294967295) AS TEXT), \
-                 CAST(sum(h & 4294967295) AS TEXT) FROM (SELECT {SQLITE_FUNCTION}({}) AS h FROM {table}{filter})",
+                "SELECT CAST(b AS TEXT), CAST(count(*) AS TEXT), CAST(sum((h >> 32) & 4294967295) AS TEXT), \
+                 CAST(sum(h & 4294967295) AS TEXT) \
+                 FROM (SELECT {bucket} AS b, {SQLITE_FUNCTION}({}) AS h FROM {table}{filter}) GROUP BY b",
                 args.join(", ")
             )
         }
     })
+}
+
+fn bucket_expr(d: Dialect, keys: &[KeyColumn<'_>], bounds: &[Vec<Value>]) -> String {
+    if bounds.is_empty() {
+        return "0".into();
+    }
+    let tuple = |parts: Vec<String>| {
+        if parts.len() == 1 { parts.into_iter().next().unwrap_or_default() } else { format!("({})", parts.join(", ")) }
+    };
+    let lhs = tuple(keys.iter().map(|k| key_expr(d, k)).collect());
+    let mut s = String::from("CASE");
+    for (i, b) in bounds.iter().enumerate() {
+        let rhs = tuple(keys.iter().zip(b).map(|(k, v)| key_literal(d, k, v)).collect());
+        let _ = write!(s, " WHEN {lhs} < {rhs} THEN {i}");
+    }
+    let _ = write!(s, " ELSE {} END", bounds.len());
+    s
+}
+
+/// `SELECT count(*)` over a range, as text.
+pub fn count_query(d: Dialect, table: &str, keys: &[KeyColumn<'_>], range: &KeyRange) -> String {
+    let filter = range_predicate(d, keys, range).map(|p| format!(" WHERE {p}")).unwrap_or_default();
+    match d {
+        Dialect::Mysql => format!("SELECT CAST(COUNT(*) AS CHAR) FROM {table}{filter}"),
+        Dialect::Postgres => format!("SELECT count(*)::text FROM {table}{filter}"),
+        Dialect::Sqlite => format!("SELECT CAST(count(*) AS TEXT) FROM {table}{filter}"),
+    }
 }
 
 /// Every `step`-th key in key order within `range`, skipping the first row
@@ -297,9 +362,12 @@ mod tests {
             [FpColumn { name: "id", side: LogicalType::Int, type_name: "bigint", rule: rule(LogicalType::Decimal) }];
         let keys = [KeyColumn { name: "id", side: LogicalType::Int, type_name: "bigint" }];
         let t = Dialect::Postgres.table(&TableName::new(Some("s"), "t"));
-        let q = segment_query(Dialect::Postgres, &t, &cols, &keys, &KeyRange::all(), &p).expect("q");
-        assert!(q.contains("md5(CASE WHEN \"id\"::text IS NULL"));
-        let q = segment_query(Dialect::Sqlite, "\"t\"", &cols, &keys, &KeyRange::all(), &p).expect("q");
+        let q = segment_query(Dialect::Postgres, &t, &cols, &keys, &KeyRange::all(), &[], &p).expect("q");
+        assert!(q.contains("md5(CASE WHEN v0 IS NULL"), "{q}");
+        assert!(q.contains("SELECT 0 AS b, \"id\"::text AS v0 FROM"), "{q}");
+        let bounds = [vec![Value::Int(10)], vec![Value::Int(20)]];
+        let q = segment_query(Dialect::Sqlite, "\"t\"", &cols, &keys, &KeyRange::all(), &bounds, &p).expect("q");
+        assert!(q.contains("CASE WHEN \"id\" < 10 THEN 0 WHEN \"id\" < 20 THEN 1 ELSE 2 END"), "{q}");
         assert!(q.contains("trueup_fp(\"id\")"));
     }
 }

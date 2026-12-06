@@ -6,14 +6,13 @@ use chrono::NaiveDate;
 use futures_util::TryStreamExt;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, Row, TxOpts, Value as Cell};
-use trueup_core::fingerprint::SegmentFingerprint;
 use trueup_core::{Catalog, Column, Decimal, ForeignKey, LogicalType, Profile, Table, TableName, Value};
 use trueup_plan::TablePlan;
-use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, boundary_query, segment_query};
+use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, boundary_query, count_query, segment_query};
 use trueup_sql::{Dialect, MYSQL_SESSION, Statement, mysql_text_bytes};
 
 use crate::{
-    ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, parse_fingerprint, range_filter, redact,
+    BucketRow, ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, range_filter, redact,
     validate_mysql_plan_table,
 };
 
@@ -235,25 +234,30 @@ impl MysqlConnection {
         })))
     }
 
-    pub async fn fingerprint(
+    pub async fn fingerprints(
         &mut self,
         table: &Table,
         columns: &[FpColumn<'_>],
         keys: &[KeyColumn<'_>],
         range: &KeyRange,
+        bounds: &[Vec<Value>],
         profile: &Profile,
-    ) -> Result<Option<SegmentFingerprint>> {
+    ) -> Result<Option<Vec<BucketRow>>> {
         if !self.in_snapshot {
             return Err(ConnectError::Unsupported("MySQL/MariaDB fingerprints require a snapshot".into()));
         }
-        let Some(sql) = segment_query(DIALECT, &DIALECT.table(&table.name), columns, keys, range, profile) else {
+        let Some(sql) = segment_query(DIALECT, &DIALECT.table(&table.name), columns, keys, range, bounds, profile)
+        else {
             return Ok(None);
         };
         lock_innodb(&mut self.conn, &self.database, &table.name).await?;
-        let row: Option<(String, Option<String>, Option<String>)> = self.conn.query_first(sql).await?;
-        let (rows, hi, lo) =
-            row.ok_or_else(|| ConnectError::Unsupported("fingerprint query returned no row".into()))?;
-        parse_fingerprint(&rows, hi.as_deref(), lo.as_deref()).map(Some)
+        Ok(Some(self.conn.query(sql).await?))
+    }
+
+    pub async fn count(&mut self, table: &Table, keys: &[KeyColumn<'_>], range: &KeyRange) -> Result<String> {
+        let sql = count_query(DIALECT, &DIALECT.table(&table.name), keys, range);
+        let row: Option<String> = self.conn.query_first(sql).await?;
+        row.ok_or_else(|| ConnectError::Unsupported("count returned no row".into()))
     }
 
     pub async fn boundaries(

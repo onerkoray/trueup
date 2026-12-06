@@ -219,9 +219,32 @@ impl Connection {
         }
     }
 
-    /// Computes the canonical segment fingerprint of `range` inside the
-    /// database. `Ok(None)` means a column cannot be fingerprinted on this
-    /// engine and the caller must stream instead.
+    /// Fingerprints every sub-range of `range` between `bounds` in one pass
+    /// inside the database: `bounds.len() + 1` fingerprints, in key order.
+    /// `Ok(None)` means a column cannot be fingerprinted on this engine and
+    /// the caller must stream instead. Bounds must be in this side's types.
+    pub async fn fingerprints(
+        &mut self,
+        table: &Table,
+        columns: &[FpColumn<'_>],
+        keys: &[String],
+        range: &KeyRange,
+        bounds: &[Vec<Value>],
+        profile: &Profile,
+    ) -> Result<Option<Vec<SegmentFingerprint>>> {
+        let keys = key_columns(table, keys)?;
+        let rows = match self {
+            #[cfg(feature = "mysql")]
+            Connection::Mysql(c) => c.fingerprints(table, columns, &keys, range, bounds, profile).await?,
+            #[cfg(feature = "postgres")]
+            Connection::Postgres(c) => c.fingerprints(table, columns, &keys, range, bounds, profile).await?,
+            #[cfg(feature = "sqlite")]
+            Connection::Sqlite(c) => c.fingerprints(table, columns, &keys, range, bounds, profile).await?,
+        };
+        rows.map(|rows| buckets(rows, bounds.len() + 1)).transpose()
+    }
+
+    /// Fingerprint of the whole `range`.
     pub async fn fingerprint(
         &mut self,
         table: &Table,
@@ -230,15 +253,21 @@ impl Connection {
         range: &KeyRange,
         profile: &Profile,
     ) -> Result<Option<SegmentFingerprint>> {
+        Ok(self.fingerprints(table, columns, keys, range, &[], profile).await?.map(|v| v[0]))
+    }
+
+    /// Rows in `range`.
+    pub async fn count(&mut self, table: &Table, keys: &[String], range: &KeyRange) -> Result<u64> {
         let keys = key_columns(table, keys)?;
-        match self {
+        let text = match self {
             #[cfg(feature = "mysql")]
-            Connection::Mysql(c) => c.fingerprint(table, columns, &keys, range, profile).await,
+            Connection::Mysql(c) => c.count(table, &keys, range).await?,
             #[cfg(feature = "postgres")]
-            Connection::Postgres(c) => c.fingerprint(table, columns, &keys, range, profile).await,
+            Connection::Postgres(c) => c.count(table, &keys, range).await?,
             #[cfg(feature = "sqlite")]
-            Connection::Sqlite(c) => c.fingerprint(table, columns, &keys, range, profile).await,
-        }
+            Connection::Sqlite(c) => c.count(table, &keys, range).await?,
+        };
+        text.trim().parse().map_err(|_| ConnectError::Unsupported(format!("unreadable count {text:?}")))
     }
 
     /// Every `step`-th key of `range` in key order (segment boundaries).
@@ -342,9 +371,22 @@ pub(crate) fn range_filter(d: Dialect, table: &Table, keys: &[String], range: &K
     Ok(trueup_sql::fingerprint::range_predicate(d, &keys, range).map(|p| format!(" WHERE {p}")).unwrap_or_default())
 }
 
-pub(crate) fn parse_fingerprint(rows: &str, hi: Option<&str>, lo: Option<&str>) -> Result<SegmentFingerprint> {
-    SegmentFingerprint::from_parts(rows, hi, lo)
-        .ok_or_else(|| ConnectError::Unsupported(format!("unreadable fingerprint ({rows}, {hi:?}, {lo:?})")))
+/// `(bucket, rows, Σhi, Σlo)` as an engine returns them.
+pub(crate) type BucketRow = (String, String, Option<String>, Option<String>);
+
+fn buckets(rows: Vec<BucketRow>, n: usize) -> Result<Vec<SegmentFingerprint>> {
+    let mut out = vec![SegmentFingerprint::default(); n];
+    for (bucket, count, hi, lo) in rows {
+        let i: usize = bucket
+            .trim()
+            .parse()
+            .ok()
+            .filter(|i| *i < n)
+            .ok_or_else(|| ConnectError::Unsupported(format!("unexpected fingerprint bucket {bucket:?}")))?;
+        out[i] = SegmentFingerprint::from_parts(&count, hi.as_deref(), lo.as_deref())
+            .ok_or_else(|| ConnectError::Unsupported(format!("unreadable fingerprint ({count}, {hi:?}, {lo:?})")))?;
+    }
+    Ok(out)
 }
 
 pub(crate) fn guard_error(st: &Statement, actual: u64) -> ConnectError {
