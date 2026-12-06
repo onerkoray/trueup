@@ -45,14 +45,15 @@ resolve_binary() {
   # Errors are checked explicitly: `set -e` does not reach into $( ).
   gh release download ${tag[@]+"${tag[@]}"} --repo onerkoray/trueup --pattern "$asset" --pattern "$asset.sha256" \
     --dir "$dir" --clobber >&2 || { log "could not download $asset ($version)"; return 2; }
-  # Compare hashes directly: the Windows .sha256 file has CRLF line endings
-  # and a `*` binary marker, which `sha256sum -c` cannot read.
+  # Compare hashes directly: older Windows .sha256 files end in CRLF, which
+  # `sha256sum -c` rejects. Hash from stdin: with a path containing `\`,
+  # GNU sha256sum escapes its output line with a leading backslash.
   local expected actual
   expected="$(tr -d '\r' <"$dir/$asset.sha256" | awk 'NR == 1 { print tolower($1) }')"
   if command -v sha256sum >/dev/null; then
-    actual="$(sha256sum "$dir/$asset" | awk '{ print tolower($1) }')"
+    actual="$(sha256sum <"$dir/$asset" | awk '{ print tolower($1) }')"
   else
-    actual="$(shasum -a 256 "$dir/$asset" | awk '{ print tolower($1) }')"
+    actual="$(shasum -a 256 <"$dir/$asset" | awk '{ print tolower($1) }')"
   fi
   if [[ -z "$expected" || "$expected" != "$actual" ]]; then
     log "checksum mismatch for $asset (expected ${expected:-nothing}, got $actual)"
