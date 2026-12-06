@@ -22,13 +22,14 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 - SQL Server adapter (`tiberius`)
 - [x] Cross-engine conformance suite: one fixture, every engine pair (fingerprints)
 - [x] On-demand CI binary packages for Linux, macOS, and Windows
-- Attach the packages to tagged releases
+- [x] Attach the packages to tagged releases
 
 ## v0.3 — scale
 
 - [x] `bisect` strategy: in-database segment fingerprints per dialect, gated by
   the conformance suite
-- Parallel table and segment workers sharing one exported snapshot
+- [x] Parallel segment workers sharing one exported snapshot (PostgreSQL)
+- Parallel tables
 - PostgreSQL `COPY … (FORMAT binary)` scan path
 - `--recheck` for live replicas
 

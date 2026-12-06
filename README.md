@@ -9,18 +9,18 @@
 [![Release](https://img.shields.io/github/v/release/onerkoray/trueup?include_prereleases&label=release)](https://github.com/onerkoray/trueup/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Download](https://github.com/onerkoray/trueup/releases/tag/v0.2.0-beta.1) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
+[Download](https://github.com/onerkoray/trueup/releases/tag/v0.3.0) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
 
 Use trueup to validate a migration, compare staging with a reference database, or reconcile selected tables across engines. A comparison reports rows found on only one side and shows which columns changed on matching rows. It can also produce a plan that brings the **target** into line with the **source**.
 
 ## Install
 
-Download **v0.2.0-beta.1**, extract the archive, and put `trueup` or `trueup.exe` on your PATH. GitHub Releases includes SHA-256 checksums and builds for Linux x64, Windows x64, and macOS Intel and Apple Silicon. [Release assets](https://github.com/onerkoray/trueup/releases/tag/v0.2.0-beta.1)
+Download **v0.3.0**, extract the archive, and put `trueup` or `trueup.exe` on your PATH. GitHub Releases includes SHA-256 checksums and builds for Linux x64, Windows x64, and macOS Intel and Apple Silicon. [Release assets](https://github.com/onerkoray/trueup/releases/tag/v0.3.0)
 
 Build from the same tag with Rust 1.89 or later and a C toolchain for bundled SQLite:
 
 ```sh
-cargo install --locked --git https://github.com/onerkoray/trueup   --tag v0.2.0-beta.1 trueup-cli
+cargo install --locked --git https://github.com/onerkoray/trueup   --tag v0.3.0 trueup-cli
 ```
 
 ## Compare, review, apply, undo
@@ -71,6 +71,11 @@ MySQL, MariaDB, SQLite) against a Rust reference. It is allowed to be
 over-cautious, never over-confident: a table with a column whose SQL form
 cannot match trueup's comparison exactly (floating point, JSON) streams
 instead, and `--strategy bisect` says which column.
+
+With PostgreSQL, `--jobs N` (default 4) spreads the segment work over N
+connections per side that all read the same exported snapshot, so a
+parallel comparison is still a comparison of one point in time. MySQL,
+MariaDB and SQLite cannot share a snapshot across connections and use one.
 
 On one machine with no network cost, streaming can still be faster; the
 fingerprints trade database CPU for network transfer.

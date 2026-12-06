@@ -4,13 +4,13 @@
 
 **Veritabanlarını satır satır karşılaştır, eşitleme SQL’ini incele ve gerektiğinde ters planla değişiklikleri geri al.** trueup, PostgreSQL, SQLite, MySQL ve MariaDB için Rust ile yazılmış bir komut satırı aracı.
 
-[İndir](https://github.com/onerkoray/trueup/releases/tag/v0.2.0-beta.1) · [Hızlı başlangıç](examples/quickstart/README.md) · [English](README.md)
+[İndir](https://github.com/onerkoray/trueup/releases/tag/v0.3.0) · [Hızlı başlangıç](examples/quickstart/README.md) · [English](README.md)
 
 Veritabanı taşımasını doğrulamak, test ortamını referans veritabanıyla karşılaştırmak veya farklı motorlardaki tabloları eşitlemek için kullanabilirsin. Rapor, yalnızca bir tarafta bulunan satırları ve eşleşen satırlarda değişen sütunları gösterir.
 
 ## Kurulum
 
-GitHub Releases üzerinden **v0.2.0-beta.1** arşivini indir, aç ve `trueup` ya da `trueup.exe` dosyasını PATH’e ekle. Windows x64, Linux x64 ve macOS Intel ile Apple Silicon paketlerinin yanında SHA-256 dosyaları da var. [Sürüm dosyaları](https://github.com/onerkoray/trueup/releases/tag/v0.2.0-beta.1)
+GitHub Releases üzerinden **v0.3.0** arşivini indir, aç ve `trueup` ya da `trueup.exe` dosyasını PATH’e ekle. Windows x64, Linux x64 ve macOS Intel ile Apple Silicon paketlerinin yanında SHA-256 dosyaları da var. [Sürüm dosyaları](https://github.com/onerkoray/trueup/releases/tag/v0.3.0)
 
 ## İlk karşılaştırma
 
