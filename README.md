@@ -128,7 +128,7 @@ jobs:
 | `fail-on-difference` | `true` | fail the step when the databases differ |
 | `comment` | `auto` | `auto`, `always` or `never` |
 | `comment-id` | `default` | separate sticky comments for several checks in one PR |
-| `show-rows` | `false` | include example keys and values; off because comments can be public |
+| `show-rows` | `false` | include example keys, changed values and segment values; off because comments can be public |
 | `plan` | | write a sync plan (upload it with `actions/upload-artifact`) |
 | `version` / `binary` | action tag / | pin a release, or use a binary you built |
 
