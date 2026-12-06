@@ -154,3 +154,47 @@ jobs:
               for item in table.get("attribution", [])
           )
           PY
+
+  released:
+    # The path most users take: no `binary:`, so the action downloads the
+    # release for the runner and verifies its checksum.
+    name: released binary on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fixture databases
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          "$py" - <<'PY'
+          import sqlite3
+          d = "examples/quickstart/"
+          for name in ("prod", "staging"):
+              c = sqlite3.connect(f"{name}.db")
+              c.executescript(open(d + "schema.sql").read())
+              c.executescript(open(d + name + ".sql").read())
+              c.commit()
+          PY
+      - id: run
+        uses: ./
+        with:
+          source: sqlite://prod.db
+          target: sqlite://staging.db
+          version: v0.4.1
+          fail-on-difference: "false"
+          comment: never
+      - name: Check outputs
+        shell: bash
+        env:
+          DIFFERENCES: ${{ steps.run.outputs.differences }}
+          CODE: ${{ steps.run.outputs.exit-code }}
+        run: |
+          test "$DIFFERENCES" = true
+          test "$CODE" = 1
