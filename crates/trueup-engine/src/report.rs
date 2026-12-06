@@ -67,6 +67,9 @@ pub struct TableReport {
     /// Rows that crossed the network (both sides, including boundary keys).
     #[serde(default)]
     pub rows_streamed: u64,
+    /// Column values that concentrate the differences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attribution: Vec<crate::attribution::Slice>,
 }
 
 impl TableReport {
@@ -92,6 +95,7 @@ impl TableReport {
             strategy_note: None,
             segments: 0,
             rows_streamed: 0,
+            attribution: vec![],
         }
     }
 
@@ -229,6 +233,20 @@ impl Report {
                     t.source_rows + t.target_rows
                 );
             }
+            for a in &t.attribution {
+                let _ = writeln!(
+                    s,
+                    "{:<width$}    → {} = {}: {} of the differences ({:.0} %), {:.0}× the table's rate ({} of {} rows)",
+                    "",
+                    a.column,
+                    a.value,
+                    a.differing,
+                    a.share * 100.0,
+                    a.lift,
+                    a.differing,
+                    a.rows
+                );
+            }
             if let Some(note) = &t.strategy_note {
                 let _ = writeln!(s, "{:<width$}    ! streamed: {note}", "");
             }
@@ -328,6 +346,22 @@ impl Report {
                 r.only_in_target,
                 r.changed
             );
+        }
+        let concentrated: Vec<_> = self.tables.iter().flat_map(|r| r.attribution.iter().map(move |a| (r, a))).collect();
+        if !concentrated.is_empty() {
+            let _ = writeln!(s, "\n**Where the differences concentrate**\n");
+            for (r, a) in concentrated {
+                let _ = writeln!(
+                    s,
+                    "- {} {} = {}: {} of the differences ({:.0} %), {:.0}× the table's rate",
+                    code(&r.table, 80),
+                    code(&a.column, 60),
+                    code(&a.value, 80),
+                    a.differing,
+                    a.share * 100.0,
+                    a.lift
+                );
+            }
         }
         for r in self.tables.iter().filter(|r| r.differs()) {
             let sm = &r.samples;

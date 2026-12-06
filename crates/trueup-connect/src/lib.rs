@@ -290,6 +290,30 @@ impl Connection {
         text.trim().parse().map_err(|_| ConnectError::Unsupported(format!("unreadable count {text:?}")))
     }
 
+    /// The most frequent values of one column with their row counts, or
+    /// `None` if the column has more than `limit` distinct values. Text is
+    /// grouped by its bytes (case-insensitive collations would merge values
+    /// trueup compares as different).
+    pub async fn value_counts(
+        &mut self,
+        table: &Table,
+        column: &str,
+        limit: usize,
+    ) -> Result<Option<Vec<(Value, u64)>>> {
+        let col = table
+            .column(column)
+            .ok_or_else(|| ConnectError::Unsupported(format!("column {column} missing from {}", table.name)))?;
+        let rows = match self {
+            #[cfg(feature = "mysql")]
+            Connection::Mysql(c) => c.value_counts(table, col, limit + 1).await?,
+            #[cfg(feature = "postgres")]
+            Connection::Postgres(c) => c.value_counts(table, col, limit + 1).await?,
+            #[cfg(feature = "sqlite")]
+            Connection::Sqlite(c) => c.value_counts(table, col, limit + 1).await?,
+        };
+        Ok((rows.len() <= limit).then_some(rows))
+    }
+
     /// Every `step`-th key of `range` in key order (segment boundaries).
     pub async fn boundaries(
         &mut self,
