@@ -146,12 +146,17 @@ non-null key with `--key`; otherwise they are reported as not comparable.
 * **stream** (implemented): both sides stream every row in key order inside a
   read-only snapshot; trueup merges, normalises and compares in Rust. Exact,
   works on every engine, cost linear in table size.
-* **bisect** (roadmap): each side computes segment fingerprints *inside the
-  database* with a dialect-specific canonicalisation expression; mismatching
-  segments are split until small enough to stream. Requires the per-dialect
-  SQL canonicalisation to produce byte-identical digests to `trueup-core`,
-  which is enforced by a cross-engine conformance suite before the mode is
-  enabled for an engine pair.
+* **bisect**: each side computes segment fingerprints *inside the
+  database*; only segments whose fingerprints differ are streamed. The
+  fingerprint is specified in `docs/design/bisect.md`
+  (`trueup_core::fingerprint`, `FINGERPRINT_VERSION` 1): a text-canonical,
+  length-prefixed row string, MD5, and exact 32-bit half sums. PostgreSQL and
+  MySQL/MariaDB compute it in SQL; SQLite runs the Rust reference as a
+  registered function. A cross-engine conformance suite proves SQL and Rust
+  agree for every engine pair. A fingerprint may report a false difference
+  (costing a segment scan) but never a false equality, so columns whose SQL
+  text cannot mirror trueup's normalisation (floats, JSON, unmapped types)
+  make the table fall back to `stream`.
 
 Snapshot consistency: PostgreSQL uses `REPEATABLE READ READ ONLY`. MySQL and
 MariaDB use InnoDB with `REPEATABLE READ` and

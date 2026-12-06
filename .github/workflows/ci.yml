@@ -84,7 +84,7 @@ jobs:
       - run: cargo +stable test --locked -p trueup-engine --test postgres_e2e -- --nocapture
 
   mysql-family:
-    name: MySQL 8.4 and MariaDB 11.4 end-to-end
+    name: MySQL 8.4 / MariaDB 11.4 end-to-end and cross-engine conformance
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -121,6 +121,12 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
       - run: cargo +stable test --locked -p trueup-engine --test mysql_e2e
+        env:
+          TRUEUP_TEST_MYSQL: mysql://root:trueup-ci-only@127.0.0.1:${{ job.services.mysql.ports['3306'] }}
+          TRUEUP_TEST_MARIADB: mariadb://root:trueup-ci-only@127.0.0.1:${{ job.services.mariadb.ports['3306'] }}
+          TRUEUP_TEST_PG: postgres://postgres:trueup-ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}
+      - name: Fingerprint conformance (every engine pair, Rust reference)
+        run: cargo +stable test --locked -p trueup-engine --test conformance -- --nocapture
         env:
           TRUEUP_TEST_MYSQL: mysql://root:trueup-ci-only@127.0.0.1:${{ job.services.mysql.ports['3306'] }}
           TRUEUP_TEST_MARIADB: mariadb://root:trueup-ci-only@127.0.0.1:${{ job.services.mariadb.ports['3306'] }}

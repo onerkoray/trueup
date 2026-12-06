@@ -20,7 +20,7 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 - [x] MySQL 8.4 / MariaDB 11.4 adapter, InnoDB snapshots and guarded apply
 - [x] MySQL ↔ MariaDB and MySQL/MariaDB ↔ PostgreSQL and SQLite integration tests
 - SQL Server adapter (`tiberius`)
-- Cross-engine conformance suite: one fixture, every engine pair
+- [x] Cross-engine conformance suite: one fixture, every engine pair (fingerprints)
 - [x] On-demand CI binary packages for Linux, macOS, and Windows
 - Attach the packages to tagged releases
 
