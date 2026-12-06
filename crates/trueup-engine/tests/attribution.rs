@@ -53,7 +53,12 @@ async fn names_the_concentrated_slice() {
         let t = &report.tables[0];
         assert_eq!(t.changed, 43, "{}", report.to_text());
         let top = t.attribution.first().unwrap_or_else(|| panic!("no slice\n{}", report.to_text()));
-        assert_eq!((top.column.as_str(), top.value.as_str(), top.differing), ("country", "DE", 40), "{:?}", t.attribution);
+        assert_eq!(
+            (top.column.as_str(), top.value.as_str(), top.differing),
+            ("country", "DE", 40),
+            "{:?}",
+            t.attribution
+        );
         assert!(top.lift > 5.0, "{top:?}");
         assert!(t.attribution.iter().all(|s| s.column != "status"), "{:?}", t.attribution);
         assert!(report.to_text().contains("country = DE: 40 of the differences"), "{}", report.to_text());
