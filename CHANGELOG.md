@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Row-level plan ordering.** Every insert, update and delete is ordered by
+  foreign keys *and* unique constraints: values are released before they are
+  claimed (`a@ → b@` after `b@ → c@`; a deleted row's email can be reused by
+  a new row), and tables that reference each other apply in one pass unless
+  the rows themselves form a cycle. A genuine cycle (a unique swap) is
+  refused before anything runs, the rows are named, and the diff report is
+  still returned. Previously such plans failed half-way at apply time and
+  rolled back.
+- Catalogs read unique indexes (PostgreSQL `CREATE UNIQUE INDEX`, SQLite
+  unique constraints and indexes) in addition to unique constraints.
+- Plan format `trueup.plan/2` (steps carry row indices); `/1` plans must be
+  re-created with `trueup diff --plan`.
+
 ## v0.4.1
 
 - Shorten the GitHub Action description to meet Marketplace metadata requirements.

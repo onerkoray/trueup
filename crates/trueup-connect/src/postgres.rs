@@ -170,6 +170,28 @@ impl PgConnection {
                 _ => {}
             }
         }
+        // Unique indexes that are not constraints (CREATE UNIQUE INDEX) also
+        // reject duplicates; partial and expression indexes are skipped.
+        let indexes = self
+            .client
+            .query(
+                "SELECT i.indrelid,
+                   ARRAY(SELECT a.attname::text FROM unnest(i.indkey) WITH ORDINALITY k(n, o)
+                         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.n ORDER BY k.o)
+                 FROM pg_index i
+                 WHERE i.indisunique AND NOT i.indisprimary AND i.indpred IS NULL
+                   AND NOT (0 = ANY(i.indkey::int2[]))
+                   AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid)
+                   AND i.indrelid = ANY($1)",
+                &[&oids],
+            )
+            .await?;
+        for r in &indexes {
+            let oid: Oid = r.get(0);
+            if let Some(t) = by_oid.get_mut(&oid) {
+                t.unique.push(r.get(1));
+            }
+        }
         let mut tables: Vec<Table> = by_oid.into_values().collect();
         tables.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Catalog { tables })

@@ -334,11 +334,7 @@ fn summarise(plan: &Plan) -> String {
     let _ = writeln!(s, "\nexecution order:");
     for (i, step) in plan.steps.iter().enumerate() {
         let tp = &plan.tables[step.table];
-        let n = match step.kind {
-            trueup_plan::StepKind::Insert => tp.inserts.len(),
-            trueup_plan::StepKind::Update => tp.updates.len(),
-            trueup_plan::StepKind::Delete => tp.deletes.len(),
-        };
+        let n = step.rows.len();
         let _ = writeln!(
             s,
             "  {:>2}. {:<6} {:>8} row(s)  {}",

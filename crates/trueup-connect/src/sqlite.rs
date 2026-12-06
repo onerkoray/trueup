@@ -368,12 +368,31 @@ fn read_catalog(c: &rusqlite::Connection) -> rusqlite::Result<Catalog> {
         if let Some((_, fk)) = current.take() {
             foreign_keys.push(fk);
         }
+        // Unique constraints and unique indexes; partial and expression
+        // indexes are skipped (they do not constrain plain column values).
+        let mut unique = Vec::new();
+        let indexes: Vec<(String, bool, String, bool)> = c
+            .prepare(&format!("PRAGMA index_list({quoted})"))?
+            .query_map([], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (index, is_unique, origin, partial) in indexes {
+            if !is_unique || partial || origin == "pk" {
+                continue;
+            }
+            let cols: Vec<Option<String>> = c
+                .prepare(&format!("PRAGMA index_info({})", Dialect::Sqlite.ident(&index)))?
+                .query_map([], |r| r.get(2))?
+                .collect::<rusqlite::Result<_>>()?;
+            if let Some(cols) = cols.into_iter().collect::<Option<Vec<String>>>() {
+                unique.push(cols);
+            }
+        }
         tables.push(Table {
             name: TableName::new(None, &name),
             columns,
             primary_key: pk.into_iter().map(|(_, n)| n).collect(),
             foreign_keys,
-            unique: vec![],
+            unique,
         });
     }
     // A foreign key without target columns references the parent's PK.
