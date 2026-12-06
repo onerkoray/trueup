@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.0
 
 - **Row-level plan ordering.** Every insert, update and delete is ordered by
   foreign keys *and* unique constraints: values are released before they are
