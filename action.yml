@@ -1,7 +1,6 @@
 name: trueup database diff
 description: >-
-  Compare two databases row by row (PostgreSQL, MySQL, MariaDB, SQLite) and
-  report the differences as a sticky pull-request comment and job summary.
+  Compare PostgreSQL, MySQL, MariaDB, and SQLite databases row by row and report differences in pull requests.
 author: Koray Öner
 branding:
   icon: database

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.4.1
+
+- Shorten the GitHub Action description to meet Marketplace metadata requirements.
+
 ## v0.4.0
 
 - GitHub Action (`uses: onerkoray/trueup@v0.4.0`): checksum-verified binary
