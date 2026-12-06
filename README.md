@@ -80,6 +80,24 @@ MariaDB and SQLite cannot share a snapshot across connections and use one.
 On one machine with no network cost, streaming can still be faster; the
 fingerprints trade database CPU for network transfer.
 
+## Where do the differences come from?
+
+A count of differing rows says *that* something is wrong; trueup also says
+*where*. For every differing table it looks for column values that hold the
+differences:
+
+```text
+orders        19957           0           0          43  DIFFERS
+            · amount: 43 row(s) differ
+            → country = DE: 40 of the differences (93 %), 7× the table's rate (40 of 2500 rows)
+```
+
+A value is named only when it holds at least a fifth of the differences, its
+difference rate is at least twice the table's, and the excess is
+statistically clear (z ≥ 3), so a slice that is simply large is not blamed.
+The whole-table counts are one `GROUP BY` per candidate column, run inside
+each database; `--no-attribution` skips them.
+
 ## GitHub Action
 
 Check a migration, a replica or a seeded staging database on every pull

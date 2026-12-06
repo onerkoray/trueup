@@ -227,6 +227,15 @@ warnings and verifies inserted and updated row images before commit.
 * `--format markdown`: for pull-request comments (GitHub Action on roadmap).
 * Exit codes follow `diff(1)`: `0` equal, `1` differences, `2` error.
 
+### Attribution
+
+For differing tables, low-cardinality columns (text, boolean, integer,
+date; not a single-column key) are counted over the differing rows during
+the comparison and over the whole table by `GROUP BY` inside each database.
+A value is reported when it holds ≥ 20 % of the differences, its rate is
+≥ 2× the table's, and z ≥ 3 against a binomial with the table's rate
+(`trueup_engine::attribution`).
+
 ## 11. Testing strategy
 
 * Unit and property tests in `core`, `plan`, `sql` (no database needed).
