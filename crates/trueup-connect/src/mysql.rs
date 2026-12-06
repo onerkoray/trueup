@@ -6,11 +6,16 @@ use chrono::NaiveDate;
 use futures_util::TryStreamExt;
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Opts, OptsBuilder, Row, TxOpts, Value as Cell};
-use trueup_core::{Catalog, Column, Decimal, ForeignKey, LogicalType, Table, TableName, Value};
+use trueup_core::fingerprint::SegmentFingerprint;
+use trueup_core::{Catalog, Column, Decimal, ForeignKey, LogicalType, Profile, Table, TableName, Value};
 use trueup_plan::TablePlan;
+use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, boundary_query, segment_query};
 use trueup_sql::{Dialect, MYSQL_SESSION, Statement, mysql_text_bytes};
 
-use crate::{ConnectError, ExecReport, Result, RowStream, guard_error, redact, validate_mysql_plan_table};
+use crate::{
+    ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, parse_fingerprint, range_filter, redact,
+    validate_mysql_plan_table,
+};
 
 pub struct MysqlConnection {
     conn: Conn,
@@ -26,7 +31,7 @@ impl std::fmt::Debug for MysqlConnection {
 }
 
 const DIALECT: Dialect = Dialect::Mysql;
-type KeyColumn = (String, String, String, Option<String>, Option<String>, Option<String>);
+type KeyColumnRow = (String, String, String, Option<String>, Option<String>, Option<String>);
 
 impl MysqlConnection {
     pub async fn open(url: &str) -> Result<Self> {
@@ -96,7 +101,7 @@ impl MysqlConnection {
                     });
                 }
             }
-            let keys: Vec<KeyColumn> = conn
+            let keys: Vec<KeyColumnRow> = conn
                 .exec(
                     "SELECT TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_SCHEMA,
                         REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
@@ -169,7 +174,13 @@ impl MysqlConnection {
         Ok(())
     }
 
-    pub async fn scan<'a>(&'a mut self, table: &Table, columns: &[String], key_len: usize) -> Result<RowStream<'a>> {
+    pub async fn scan<'a>(
+        &'a mut self,
+        table: &Table,
+        columns: &[String],
+        key_len: usize,
+        range: &KeyRange,
+    ) -> Result<RowStream<'a>> {
         if !self.in_snapshot {
             return Err(ConnectError::Unsupported("MySQL/MariaDB scans require a snapshot".into()));
         }
@@ -198,8 +209,13 @@ impl MysqlConnection {
             select.push(ident);
             reads.push((name.clone(), column.logical));
         }
-        let sql =
-            format!("SELECT {} FROM {} ORDER BY {}", select.join(", "), DIALECT.table(&table.name), order.join(", "));
+        let filter = range_filter(DIALECT, table, &columns[..key_len], range)?;
+        let sql = format!(
+            "SELECT {} FROM {}{filter} ORDER BY {}",
+            select.join(", "),
+            DIALECT.table(&table.name),
+            order.join(", ")
+        );
         let stream = self.conn.exec_stream::<Row, _, _>(sql, ()).await?;
         let table_name = table.name.to_string();
         Ok(Box::pin(stream.map_err(ConnectError::from).and_then(move |row| {
@@ -217,6 +233,54 @@ impl MysqlConnection {
                 .collect();
             std::future::ready(values)
         })))
+    }
+
+    pub async fn fingerprint(
+        &mut self,
+        table: &Table,
+        columns: &[FpColumn<'_>],
+        keys: &[KeyColumn<'_>],
+        range: &KeyRange,
+        profile: &Profile,
+    ) -> Result<Option<SegmentFingerprint>> {
+        if !self.in_snapshot {
+            return Err(ConnectError::Unsupported("MySQL/MariaDB fingerprints require a snapshot".into()));
+        }
+        let Some(sql) = segment_query(DIALECT, &DIALECT.table(&table.name), columns, keys, range, profile) else {
+            return Ok(None);
+        };
+        lock_innodb(&mut self.conn, &self.database, &table.name).await?;
+        let row: Option<(String, Option<String>, Option<String>)> = self.conn.query_first(sql).await?;
+        let (rows, hi, lo) =
+            row.ok_or_else(|| ConnectError::Unsupported("fingerprint query returned no row".into()))?;
+        parse_fingerprint(&rows, hi.as_deref(), lo.as_deref()).map(Some)
+    }
+
+    pub async fn boundaries(
+        &mut self,
+        table: &Table,
+        keys: &[String],
+        range: &KeyRange,
+        step: u64,
+    ) -> Result<Vec<Vec<Value>>> {
+        let key_cols = key_columns(table, keys)?;
+        let select: Vec<String> = key_cols.iter().map(|k| DIALECT.ident(k.name)).collect();
+        let inner = boundary_query(DIALECT, &DIALECT.table(&table.name), &key_cols, range, step);
+        let sql = format!("SELECT {} FROM ({inner}) AS bq ORDER BY trueup_rn", select.join(", "));
+        let rows: Vec<Row> = self.conn.exec(sql, ()).await?;
+        rows.into_iter()
+            .map(|row| {
+                row.unwrap()
+                    .into_iter()
+                    .zip(&key_cols)
+                    .map(|(cell, k)| {
+                        decode(cell, k.side).ok_or_else(|| {
+                            ConnectError::Unsupported(format!("cannot read boundary {}.{}", table.name, k.name))
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     pub async fn execute(

@@ -7,11 +7,15 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures_util::StreamExt;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::types::ValueRef;
-use trueup_core::{Catalog, Column, ForeignKey, LogicalType, Table, TableName, Value};
+use trueup_core::fingerprint::{SegmentFingerprint, row_digest64};
+use trueup_core::normalize::{ColumnRule, prepare};
+use trueup_core::{Catalog, Column, ForeignKey, LogicalType, Profile, Table, TableName, Value};
+use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, SQLITE_FUNCTION, boundary_query, segment_query};
 use trueup_sql::{Dialect, Statement};
 
-use crate::{ConnectError, ExecReport, Result, RowStream, guard_error};
+use crate::{ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, parse_fingerprint, range_filter};
 
 const BATCH: usize = 1024;
 
@@ -77,11 +81,19 @@ impl SqliteConnection {
         Ok(())
     }
 
-    pub async fn scan<'a>(&'a mut self, table: &Table, columns: &[String], key_len: usize) -> Result<RowStream<'a>> {
+    pub async fn scan<'a>(
+        &'a mut self,
+        table: &Table,
+        columns: &[String],
+        key_len: usize,
+        range: &KeyRange,
+    ) -> Result<RowStream<'a>> {
         let d = Dialect::Sqlite;
         let select: Vec<String> = columns.iter().map(|c| d.ident(c)).collect();
         let order: Vec<String> = columns[..key_len].iter().map(|c| format!("{} COLLATE BINARY", d.ident(c))).collect();
-        let sql = format!("SELECT {} FROM {} ORDER BY {}", select.join(", "), d.table(&table.name), order.join(", "));
+        let filter = range_filter(d, table, &columns[..key_len], range)?;
+        let sql =
+            format!("SELECT {} FROM {}{filter} ORDER BY {}", select.join(", "), d.table(&table.name), order.join(", "));
         let width = columns.len();
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<Vec<Value>>>>(4);
         let conn = Arc::clone(&self.conn);
@@ -116,6 +128,70 @@ impl SqliteConnection {
                 Err(e) => futures_util::stream::iter(vec![Err(e)]),
             });
         Ok(stream.boxed())
+    }
+
+    /// Registers `trueup_fp` with the column rules of this query, so SQLite
+    /// computes fingerprints with the Rust reference implementation itself.
+    pub async fn fingerprint(
+        &mut self,
+        table: &Table,
+        columns: &[FpColumn<'_>],
+        keys: &[KeyColumn<'_>],
+        range: &KeyRange,
+        profile: &Profile,
+    ) -> Result<Option<SegmentFingerprint>> {
+        let d = Dialect::Sqlite;
+        let Some(sql) = segment_query(d, &d.table(&table.name), columns, keys, range, profile) else {
+            return Ok(None);
+        };
+        let rules: Vec<ColumnRule> = columns.iter().map(|c| c.rule).collect();
+        let profile = profile.clone();
+        blocking(&self.conn, move |c| {
+            let arity = i32::try_from(rules.len()).map_err(|_| ConnectError::Unsupported("too many columns".into()))?;
+            c.create_scalar_function(
+                SQLITE_FUNCTION,
+                arity,
+                FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+                move |ctx| {
+                    let mut prepared = Vec::with_capacity(rules.len());
+                    for (i, rule) in rules.iter().enumerate() {
+                        prepared.push(prepare(&from_ref(ctx.get_raw(i)), rule, &profile).value);
+                    }
+                    // Unfingerprintable values cannot occur (rules were checked),
+                    // but if one does, a NULL digest makes the segment mismatch.
+                    Ok(row_digest64(&prepared).map(|d| d as i64))
+                },
+            )?;
+            let (rows, hi, lo): (String, Option<String>, Option<String>) =
+                c.query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            parse_fingerprint(&rows, hi.as_deref(), lo.as_deref()).map(Some)
+        })
+        .await
+    }
+
+    pub async fn boundaries(
+        &mut self,
+        table: &Table,
+        keys: &[String],
+        range: &KeyRange,
+        step: u64,
+    ) -> Result<Vec<Vec<Value>>> {
+        let d = Dialect::Sqlite;
+        let key_cols = key_columns(table, keys)?;
+        let select: Vec<String> = key_cols.iter().map(|k| d.ident(k.name)).collect();
+        let inner = boundary_query(d, &d.table(&table.name), &key_cols, range, step);
+        let sql = format!("SELECT {} FROM ({inner}) AS bq ORDER BY trueup_rn", select.join(", "));
+        let width = select.len();
+        blocking(&self.conn, move |c| {
+            let mut stmt = c.prepare(&sql)?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                out.push((0..width).map(|i| r.get_ref(i).map(from_ref)).collect::<rusqlite::Result<Vec<_>>>()?);
+            }
+            Ok(out)
+        })
+        .await
     }
 
     pub async fn execute(&mut self, prologue: &[String], statements: &[Statement]) -> Result<ExecReport> {
@@ -329,7 +405,7 @@ mod tests {
         let parent = cat.find(&TableName::new(None, "parent")).expect("parent").clone();
         conn.begin_snapshot().await.expect("snapshot");
         let rows: Vec<Vec<Value>> = conn
-            .scan(&parent, &["id".into(), "name".into()], 1)
+            .scan(&parent, &["id".into(), "name".into()], 1, &KeyRange::all())
             .await
             .expect("scan")
             .map(|r| r.expect("row"))

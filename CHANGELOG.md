@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- In-database row fingerprints (`FINGERPRINT_VERSION` 1): specification, Rust
+  reference, SQL for PostgreSQL and MySQL/MariaDB, and a Rust-backed SQLite
+  function. Key-range scans and segment boundaries in every connector.
+- Cross-engine conformance suite: SQLite, PostgreSQL, MySQL and MariaDB, every
+  pair, whole tables and segments, checked against the Rust reference.
+
 ## v0.2.0-beta.1
 
 - MySQL 8.4 and MariaDB 11.4 support for InnoDB comparisons and reversible, guarded synchronization.

@@ -967,6 +967,16 @@ dependencies = [
 
 [[package]]
 name = "md-5"
+version = "0.10.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
+dependencies = [
+ "cfg-if",
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
@@ -1194,7 +1204,7 @@ dependencies = [
  "bytes",
  "fallible-iterator 0.2.0",
  "hmac",
- "md-5",
+ "md-5 0.11.0",
  "memchr",
  "rand",
  "sha2 0.11.3",
@@ -1955,6 +1965,7 @@ dependencies = [
  "blake3",
  "chrono",
  "hex",
+ "md-5 0.10.6",
  "proptest",
  "ryu",
  "serde",
@@ -1969,6 +1980,7 @@ version = "0.2.0-beta.1"
 dependencies = [
  "chrono",
  "futures-util",
+ "hex",
  "mysql_async",
  "rusqlite",
  "serde",

@@ -7,10 +7,14 @@ use tokio_postgres::config::SslMode;
 use tokio_postgres::types::{Oid, ToSql};
 use tokio_postgres::{Client, Config, NoTls, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
-use trueup_core::{Catalog, Column, Decimal, ForeignKey, LogicalType, Table, TableName, Value};
+use trueup_core::fingerprint::SegmentFingerprint;
+use trueup_core::{Catalog, Column, Decimal, ForeignKey, LogicalType, Profile, Table, TableName, Value};
+use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, boundary_query, segment_query};
 use trueup_sql::{Dialect, Statement};
 
-use crate::{ConnectError, ExecReport, Result, RowStream, guard_error, redact};
+use crate::{
+    ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, parse_fingerprint, range_filter, redact,
+};
 
 #[derive(Debug)]
 pub struct PgConnection {
@@ -177,8 +181,15 @@ impl PgConnection {
         Ok(())
     }
 
-    pub async fn scan<'a>(&'a mut self, table: &Table, columns: &[String], key_len: usize) -> Result<RowStream<'a>> {
+    pub async fn scan<'a>(
+        &'a mut self,
+        table: &Table,
+        columns: &[String],
+        key_len: usize,
+        range: &KeyRange,
+    ) -> Result<RowStream<'a>> {
         let d = Dialect::Postgres;
+        let filter = range_filter(d, table, &columns[..key_len], range)?;
         let mut reads = Vec::with_capacity(columns.len());
         let mut select = Vec::with_capacity(columns.len());
         for name in columns {
@@ -201,7 +212,8 @@ impl PgConnection {
                 }
             })
             .collect();
-        let sql = format!("SELECT {} FROM {} ORDER BY {}", select.join(", "), d.table(&table.name), order.join(", "));
+        let sql =
+            format!("SELECT {} FROM {}{filter} ORDER BY {}", select.join(", "), d.table(&table.name), order.join(", "));
         let params: [&(dyn ToSql + Sync); 0] = [];
         let rows = self.client.query_raw(&sql, params).await?;
         let stream = rows.map_err(ConnectError::from).and_then(move |row| {
@@ -209,6 +221,46 @@ impl PgConnection {
             async move { decoded }
         });
         Ok(stream.boxed())
+    }
+
+    pub async fn fingerprint(
+        &mut self,
+        table: &Table,
+        columns: &[FpColumn<'_>],
+        keys: &[KeyColumn<'_>],
+        range: &KeyRange,
+        profile: &Profile,
+    ) -> Result<Option<SegmentFingerprint>> {
+        let d = Dialect::Postgres;
+        let Some(sql) = segment_query(d, &d.table(&table.name), columns, keys, range, profile) else {
+            return Ok(None);
+        };
+        let row = self.client.query_one(&sql, &[]).await?;
+        let (rows, hi, lo): (String, Option<String>, Option<String>) = (row.get(0), row.get(1), row.get(2));
+        parse_fingerprint(&rows, hi.as_deref(), lo.as_deref()).map(Some)
+    }
+
+    pub async fn boundaries(
+        &mut self,
+        table: &Table,
+        keys: &[String],
+        range: &KeyRange,
+        step: u64,
+    ) -> Result<Vec<Vec<Value>>> {
+        let d = Dialect::Postgres;
+        let key_cols = key_columns(table, keys)?;
+        let mut reads = Vec::with_capacity(keys.len());
+        let mut select = Vec::with_capacity(keys.len());
+        for k in &key_cols {
+            let col = table.column(k.name).ok_or_else(|| ConnectError::Unsupported(format!("no column {}", k.name)))?;
+            let read = Read::for_column(col);
+            select.push(read.expr(&d.ident(k.name)));
+            reads.push((read, col.type_name.clone()));
+        }
+        let inner = boundary_query(d, &d.table(&table.name), &key_cols, range, step);
+        let sql = format!("SELECT {} FROM ({inner}) AS bq ORDER BY trueup_rn", select.join(", "));
+        let rows = self.client.query(&sql, &[]).await?;
+        rows.iter().map(|r| decode_row(r, &reads)).collect()
     }
 
     pub async fn execute(&mut self, prologue: &[String], statements: &[Statement]) -> Result<ExecReport> {

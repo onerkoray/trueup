@@ -134,7 +134,13 @@ async fn mysql_family_snapshot_and_sqlite_comparison() {
         let columns = ["code".into(), "region".into()];
         source.begin_snapshot().await.expect("snapshot");
         command(&url, "INSERT INTO parent VALUES ('fresh', 42)").await;
-        let rows: Vec<_> = source.scan(parent, &columns, 2).await.expect("scan").try_collect().await.expect("rows");
+        let rows: Vec<_> = source
+            .scan(parent, &columns, 2, &trueup_connect::KeyRange::all())
+            .await
+            .expect("scan")
+            .try_collect()
+            .await
+            .expect("rows");
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0], [Value::Text("Z".into()), Value::Int(1)]);
         assert_eq!(rows[1], [Value::Text("a".into()), Value::Int(1)]);
@@ -181,7 +187,13 @@ async fn mysql_family_native_types_and_lossy_writes() {
         let typed = catalog.find(&TableName::new(None, "typed")).expect("typed");
         mysql.begin_snapshot().await.expect("snapshot");
         let columns = ["id".into(), "d".into(), "t".into(), "dt".into()];
-        let rows: Vec<_> = mysql.scan(typed, &columns, 1).await.expect("scan").try_collect().await.expect("rows");
+        let rows: Vec<_> = mysql
+            .scan(typed, &columns, 1, &trueup_connect::KeyRange::all())
+            .await
+            .expect("scan")
+            .try_collect()
+            .await
+            .expect("rows");
         assert_eq!(rows[0][0], Value::Int(u64::MAX.into()));
         assert_eq!(rows[0][1].to_string(), "2024-02-29");
         assert_eq!(rows[0][2].to_string(), "23:59:59.123456");
@@ -199,7 +211,13 @@ async fn mysql_family_native_types_and_lossy_writes() {
             let typed = catalog.find(&TableName::new(None, "typed")).expect("typed");
             mysql.begin_snapshot().await.expect("snapshot");
             let columns = ["id".into(), "token".into()];
-            let rows: Vec<_> = mysql.scan(typed, &columns, 1).await.expect("scan").try_collect().await.expect("rows");
+            let rows: Vec<_> = mysql
+                .scan(typed, &columns, 1, &trueup_connect::KeyRange::all())
+                .await
+                .expect("scan")
+                .try_collect()
+                .await
+                .expect("rows");
             assert!(matches!(rows[0][1], Value::Uuid(_)));
             assert_eq!(rows[0][1].to_string(), "12345678-1234-5678-1234-567812345678");
             mysql.end_snapshot().await.expect("end");

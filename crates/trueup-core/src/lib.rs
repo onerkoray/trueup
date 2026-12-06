@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod codec;
 pub mod decimal;
+pub mod fingerprint;
 pub mod normalize;
 pub mod profile;
 pub mod row;

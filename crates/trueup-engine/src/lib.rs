@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use futures_util::StreamExt;
-use trueup_connect::{ConnectError, Connection, ExecReport, RowStream, validate_mysql_plan_table};
+use trueup_connect::{ConnectError, Connection, ExecReport, KeyRange, RowStream, validate_mysql_plan_table};
 use trueup_core::normalize::coerce;
 use trueup_core::row::{PairError, RowComparator};
 use trueup_core::{Catalog, LogicalType, Profile, Table, TableName, Value};
@@ -295,8 +295,8 @@ async fn diff_table(
 
     let mut column_changes = vec![0u64; names.len()];
     let mut coercion_failures = vec![0u64; names.len()];
-    let mut ls = source.scan(s, &names, cmp.key_len()).await?;
-    let mut rs = target.scan(t, &names, cmp.key_len()).await?;
+    let mut ls = source.scan(s, &names, cmp.key_len(), &KeyRange::all()).await?;
+    let mut rs = target.scan(t, &names, cmp.key_len(), &KeyRange::all()).await?;
     let (mut lp, mut rp) = (None, None);
     let mut left = next_row(&mut ls, cmp, &mut lp, &s.name, "source").await?;
     let mut right = next_row(&mut rs, cmp, &mut rp, &t.name, "target").await?;

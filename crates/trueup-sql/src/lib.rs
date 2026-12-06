@@ -7,6 +7,8 @@
 //! Literal rendering is the only path by which data reaches SQL text; it is
 //! deliberately small and property-tested.
 
+pub mod fingerprint;
+
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
