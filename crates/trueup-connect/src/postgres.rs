@@ -18,6 +18,19 @@ pub struct PgConnection {
     client: Client,
     pub(crate) display: String,
     in_snapshot: bool,
+    /// Needed to open parallel workers; never printed.
+    url: Secret,
+    /// `pg_export_snapshot()` of the open snapshot, once workers asked.
+    exported: Option<String>,
+}
+
+/// A connection string that never appears in `Debug` output.
+struct Secret(String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
 }
 
 /// Session settings that make text output deterministic.
@@ -50,7 +63,7 @@ impl PgConnection {
             client
         };
         client.batch_execute(SESSION).await?;
-        Ok(Self { client, display: redact(url), in_snapshot: false })
+        Ok(Self { client, display: redact(url), in_snapshot: false, url: Secret(url.to_owned()), exported: None })
     }
 
     pub async fn catalog(&mut self, schemas: &[String]) -> Result<Catalog> {
@@ -170,7 +183,35 @@ impl PgConnection {
         Ok(())
     }
 
+    /// A new connection reading the **same** snapshot as this one
+    /// (`pg_export_snapshot` / `SET TRANSACTION SNAPSHOT`), for parallel
+    /// segment work. Valid while this connection's snapshot stays open.
+    pub async fn worker(&mut self) -> Result<Self> {
+        if !self.in_snapshot {
+            return Err(ConnectError::Unsupported("PostgreSQL workers need an open snapshot".into()));
+        }
+        let id = match &self.exported {
+            Some(id) => id.clone(),
+            None => {
+                let id: String = self.client.query_one("SELECT pg_export_snapshot()", &[]).await?.get(0);
+                self.exported = Some(id.clone());
+                id
+            }
+        };
+        let mut w = Self::open(&self.url.0).await?;
+        // The id comes from the server and is `[0-9A-F-]+`; check anyway.
+        if !id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+            return Err(ConnectError::Unsupported(format!("unexpected snapshot id {id:?}")));
+        }
+        w.client
+            .batch_execute(&format!("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '{id}'"))
+            .await?;
+        w.in_snapshot = true;
+        Ok(w)
+    }
+
     pub async fn end_snapshot(&mut self) -> Result<()> {
+        self.exported = None;
         if self.in_snapshot {
             self.client.batch_execute("COMMIT").await?;
             self.in_snapshot = false;

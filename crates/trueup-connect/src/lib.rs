@@ -219,6 +219,26 @@ impl Connection {
         }
     }
 
+    /// Opens up to `n` extra connections that read exactly the snapshot
+    /// this connection has open, for parallel segment work. Engines that
+    /// cannot share a snapshot between connections (MySQL/MariaDB, SQLite)
+    /// return none: parallel work there would compare different points in
+    /// time.
+    pub async fn workers(&mut self, n: usize) -> Result<Vec<Connection>> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Connection::Postgres(c) => {
+                let mut out = Vec::with_capacity(n);
+                for _ in 0..n {
+                    out.push(Connection::Postgres(c.worker().await?));
+                }
+                Ok(out)
+            }
+            #[allow(unreachable_patterns)]
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Fingerprints every sub-range of `range` between `bounds` in one pass
     /// inside the database: `bounds.len() + 1` fingerprints, in key order.
     /// `Ok(None)` means a column cannot be fingerprinted on this engine and
