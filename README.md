@@ -53,6 +53,28 @@ trueup diff 'postgres://app@localhost/source?sslmode=require'   'mariadb://app@l
 
 `diff` returns **0** when it finds no differences, **1** when differences are found, and **2** on error. Inspect the report for skipped tables before relying on a result. Supply connection URLs through `TRUEUP_SOURCE` and `TRUEUP_TARGET` to keep them out of command history. Treat reports with samples, plan files, and rendered SQL as sensitive data.
 
+## Large tables: compare inside the databases
+
+By default (`--strategy auto`) trueup does not pull every row across the
+network. Both databases fingerprint key ranges themselves, at the same time;
+only ranges whose fingerprints differ are split again, and only small
+differing ranges are streamed and compared row by row.
+
+On a 2-million-row PostgreSQL table with six differing rows, PostgreSQL sent
+**278 MiB** to trueup with `--strategy stream` and **1 MiB** with the
+default: 133 segments fingerprinted, 20 127 of 4 million rows transferred,
+identical report and identical plan.
+
+The fingerprint is specified in [`docs/design/bisect.md`](docs/design/bisect.md)
+and checked by a conformance suite that runs every engine pair (PostgreSQL,
+MySQL, MariaDB, SQLite) against a Rust reference. It is allowed to be
+over-cautious, never over-confident: a table with a column whose SQL form
+cannot match trueup's comparison exactly (floating point, JSON) streams
+instead, and `--strategy bisect` says which column.
+
+On one machine with no network cost, streaming can still be faster; the
+fingerprints trade database CPU for network transfer.
+
 ## Supported engines
 
 | Engine | Compare, plan, and apply |

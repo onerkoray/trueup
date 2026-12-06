@@ -156,7 +156,10 @@ non-null key with `--key`; otherwise they are reported as not comparable.
   agree for every engine pair. A fingerprint may report a false difference
   (costing a segment scan) but never a false equality, so columns whose SQL
   text cannot mirror trueup's normalisation (floats, JSON, unmapped types)
-  make the table fall back to `stream`.
+  make the table fall back to `stream`. All segments of a range are
+  fingerprinted in one pass per side, both sides concurrently; only
+  differing segments are split again or streamed. `--strategy auto` (the
+  default) bisects wherever possible.
 
 Snapshot consistency: PostgreSQL uses `REPEATABLE READ READ ONLY`. MySQL and
 MariaDB use InnoDB with `REPEATABLE READ` and
