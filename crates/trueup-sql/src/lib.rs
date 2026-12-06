@@ -157,12 +157,16 @@ pub fn render_plan(plan: &Plan, dialect: Dialect) -> Vec<Statement> {
         let tp = &plan.tables[step.table];
         match step.kind {
             StepKind::Insert => {
-                for chunk in tp.inserts.chunks(INSERT_BATCH) {
-                    out.push(insert(tp, chunk, dialect));
+                for chunk in step.rows.chunks(INSERT_BATCH) {
+                    let rows: Vec<Vec<Value>> = chunk.iter().map(|&i| tp.inserts[i].clone()).collect();
+                    out.push(insert(tp, &rows, dialect));
                 }
             }
-            StepKind::Update => out.extend(tp.updates.iter().map(|u| update(tp, &u.old, &u.new, &u.changed, dialect))),
-            StepKind::Delete => out.extend(tp.deletes.iter().map(|row| delete(tp, row, dialect))),
+            StepKind::Update => out.extend(step.rows.iter().map(|&i| {
+                let u = &tp.updates[i];
+                update(tp, &u.old, &u.new, &u.changed, dialect)
+            })),
+            StepKind::Delete => out.extend(step.rows.iter().map(|&i| delete(tp, &tp.deletes[i], dialect))),
         }
     }
     out

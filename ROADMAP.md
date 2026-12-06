@@ -38,8 +38,9 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 - [x] GitHub Action: diff on pull request, Markdown summary as a sticky comment
 - [x] Segment attribution: which slices (`country = 'DE'`) concentrate changes
 - HTML report
-- Multi-table cycles via two-phase NULL-then-UPDATE
-- Unique-constraint swap detection and staging
+- [x] Row-level ordering: multi-table foreign-key cycles without a row-level cycle apply in one pass
+- [x] Unique constraints: release before claim; swaps detected and refused with the rows named
+- Unique swaps via a temporary value (opt-in)
 
 ## v0.5 — browser
 

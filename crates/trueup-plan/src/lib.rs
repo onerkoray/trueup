@@ -11,6 +11,7 @@
 //! * a versioned file format with an integrity hash.
 
 pub mod graph;
+mod order;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use trueup_core::{Catalog, Profile, TableName, Value, key_cmp};
 
 /// Identifier written into every plan file.
-pub const PLAN_FORMAT: &str = "trueup.plan/1";
+pub const PLAN_FORMAT: &str = "trueup.plan/2";
 
 /// A database endpoint as recorded in a plan (never contains credentials).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,11 +48,15 @@ pub struct Update {
     pub changed: Vec<usize>,
 }
 
-/// A same-table foreign key, as column positions within the plan's columns.
+/// A foreign key between two tables of the plan, as column positions
+/// within each table's plan columns.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SelfRef {
+pub struct PlanForeignKey {
     pub columns: Vec<usize>,
+    /// Index into [`Plan::tables`] (may be the table itself).
+    pub ref_table: usize,
     pub ref_columns: Vec<usize>,
+    pub deferrable: bool,
 }
 
 /// All changes for one table. Rows are full rows in `columns` order; the
@@ -67,13 +72,26 @@ pub struct TablePlan {
     pub updates: Vec<Update>,
     #[serde(default)]
     pub deletes: Vec<Vec<Value>>,
+    /// Foreign keys to tables of this plan (the target's constraints).
     #[serde(default)]
-    pub self_refs: Vec<SelfRef>,
+    pub foreign_keys: Vec<PlanForeignKey>,
+    /// Unique constraints other than the key, as column positions.
+    #[serde(default)]
+    pub unique: Vec<Vec<usize>>,
 }
 
 impl TablePlan {
     pub fn new(table: TableName, columns: Vec<PlanColumn>, key_len: usize) -> Self {
-        Self { table, columns, key_len, inserts: vec![], updates: vec![], deletes: vec![], self_refs: vec![] }
+        Self {
+            table,
+            columns,
+            key_len,
+            inserts: vec![],
+            updates: vec![],
+            deletes: vec![],
+            foreign_keys: vec![],
+            unique: vec![],
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -86,7 +104,7 @@ impl TablePlan {
 }
 
 /// What a step does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StepKind {
     Insert,
@@ -94,22 +112,24 @@ pub enum StepKind {
     Delete,
 }
 
-/// One phase of execution: all rows of one kind for one table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A run of operations of one kind on one table, executed in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Step {
     pub table: usize,
     pub kind: StepKind,
+    /// Indices into the table's `inserts`, `updates` or `deletes`.
+    pub rows: Vec<usize>,
 }
 
 /// Why a plan cannot be built.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlanError {
     #[error(
-        "foreign keys form a cycle between {0}; the constraints are not deferrable, \
-         so no statement order can satisfy them"
+        "no statement order can apply this plan: {0}. The constraints involved are not deferrable; \
+         apply this change by hand or make the constraint DEFERRABLE"
     )]
-    Cycle(String),
-    #[error("plan format {0:?} is not supported (expected {PLAN_FORMAT:?})")]
+    RowCycle(String),
+    #[error("plan format {0:?} is not supported (expected {PLAN_FORMAT:?}); run `trueup diff --plan` again")]
     Format(String),
     #[error("plan hash mismatch: the file was modified after it was written")]
     Hash,
@@ -152,7 +172,7 @@ impl fmt::Display for PlanStats {
 
 impl Plan {
     /// Builds a plan. `catalog` is the **target** catalog; its foreign keys
-    /// decide the order.
+    /// and unique constraints decide the order.
     pub fn build(
         source: Endpoint,
         target: Endpoint,
@@ -163,28 +183,36 @@ impl Plan {
     ) -> Result<Self, PlanError> {
         let mut tables: Vec<TablePlan> = tables.into_iter().filter(|t| !t.is_empty()).collect();
         let index: HashMap<TableName, usize> = tables.iter().enumerate().map(|(i, t)| (t.table.clone(), i)).collect();
+        let columns: Vec<Vec<PlanColumn>> = tables.iter().map(|t| t.columns.clone()).collect();
+        let pos = |cols: &[PlanColumn], names: &[String]| -> Option<Vec<usize>> {
+            names.iter().map(|n| cols.iter().position(|c| &c.name == n)).collect()
+        };
         let mut dependencies = Vec::new();
-        let mut deferrable_edges = HashMap::new();
         for (i, tp) in tables.iter_mut().enumerate() {
+            tp.foreign_keys.clear();
+            tp.unique.clear();
             let Some(meta) = catalog.find(&tp.table) else {
                 continue;
             };
-            tp.self_refs.clear();
             for fk in &meta.foreign_keys {
-                let ref_name = resolve(&fk.ref_table, &meta.name);
-                if ref_name == meta.name {
-                    let pos = |names: &[String]| -> Option<Vec<usize>> {
-                        names.iter().map(|n| tp.columns.iter().position(|c| &c.name == n)).collect()
-                    };
-                    if let (Some(columns), Some(ref_columns)) = (pos(&fk.columns), pos(&fk.ref_columns)) {
-                        tp.self_refs.push(SelfRef { columns, ref_columns });
-                    }
-                } else if let Some(&j) = index.get(&ref_name) {
+                let Some(&j) = index.get(&resolve(&fk.ref_table, &meta.name)) else { continue };
+                // Constraints on columns the plan does not carry cannot be
+                // ordered against; they are unaffected by the plan anyway.
+                let (Some(cols), Some(ref_cols)) = (pos(&tp.columns, &fk.columns), pos(&columns[j], &fk.ref_columns))
+                else {
+                    continue;
+                };
+                if j != i {
                     dependencies.push((i, j));
-                    let e = deferrable_edges.entry((i, j)).or_insert(true);
-                    *e &= fk.deferrable;
                 }
+                tp.foreign_keys.push(PlanForeignKey {
+                    columns: cols,
+                    ref_table: j,
+                    ref_columns: ref_cols,
+                    deferrable: fk.deferrable,
+                });
             }
+            tp.unique = meta.unique.iter().filter_map(|u| pos(&tp.columns, u)).collect();
         }
         dependencies.sort_unstable();
         dependencies.dedup();
@@ -200,56 +228,24 @@ impl Plan {
             requires_deferred_constraints: false,
             hash: String::new(),
         };
-        plan.order(|i, j| deferrable_edges.get(&(i, j)).copied().unwrap_or(false))?;
+        plan.order()?;
         plan.seal();
         Ok(plan)
     }
 
-    /// Computes `steps` and sorts rows of self-referencing tables.
-    fn order(&mut self, deferrable: impl Fn(usize, usize) -> bool) -> Result<(), PlanError> {
-        let (parents_first, cycles) = graph::parents_first(self.tables.len(), &self.dependencies);
-        self.requires_deferred_constraints = false;
-        for cycle in cycles {
-            let touches_rows =
-                cycle.iter().any(|&t| !self.tables[t].inserts.is_empty() || !self.tables[t].deletes.is_empty());
-            if !touches_rows {
-                continue;
-            }
-            let all_deferrable = self
-                .dependencies
-                .iter()
-                .filter(|(a, b)| cycle.contains(a) && cycle.contains(b))
-                .all(|&(a, b)| deferrable(a, b));
-            if !all_deferrable {
-                let names: Vec<String> = cycle.iter().map(|&t| self.tables[t].table.to_string()).collect();
-                return Err(PlanError::Cycle(names.join(" ↔ ")));
-            }
-            self.requires_deferred_constraints = true;
-        }
+    /// Computes `steps` at row level (see `order.rs`).
+    fn order(&mut self) -> Result<(), PlanError> {
         for tp in &mut self.tables {
-            let mut deferred = false;
-            sort_self_referencing(tp, &mut deferred);
-            self.requires_deferred_constraints |= deferred;
-        }
-        // Inserts and updates parents first, then deletes children first.
-        // Deleting last is cascade-safe: by then every surviving row has been
-        // repointed by its update, so ON DELETE CASCADE only reaches rows
-        // that are being deleted anyway (and if it reaches more, the guard
-        // on those rows fails and the transaction rolls back).
-        let mut steps = Vec::new();
-        for kind in [StepKind::Insert, StepKind::Update] {
-            for &t in &parents_first {
-                if has(&self.tables[t], kind) {
-                    steps.push(Step { table: t, kind });
-                }
+            let key_len = tp.key_len;
+            for rows in [&mut tp.inserts, &mut tp.deletes] {
+                rows.sort_by(|a, b| key_cmp(&a[..key_len], &b[..key_len]));
             }
+            tp.updates.sort_by(|a, b| key_cmp(&a.old[..key_len], &b.old[..key_len]));
         }
-        for &t in parents_first.iter().rev() {
-            if has(&self.tables[t], StepKind::Delete) {
-                steps.push(Step { table: t, kind: StepKind::Delete });
-            }
-        }
-        self.steps = steps;
+        let (parents_first, _) = graph::parents_first(self.tables.len(), &self.dependencies);
+        let ordered = order::order(&self.tables, &parents_first)?;
+        self.steps = ordered.steps;
+        self.requires_deferred_constraints = ordered.requires_deferred;
         Ok(())
     }
 
@@ -280,12 +276,12 @@ impl Plan {
                 std::mem::swap(&mut u.old, &mut u.new);
             }
         }
-        // Same graph, same deferrability decision as the forward plan.
-        let deferred = self.requires_deferred_constraints;
-        // Ordering cannot fail here: the cycle check passed for the forward
-        // plan and the inverse touches exactly the same tables.
-        let _ = inv.order(|_, _| deferred);
-        inv.requires_deferred_constraints |= deferred;
+        // The inverse touches the same rows and constraints; a cycle in it
+        // is the mirror of one the forward plan already resolved, so the
+        // order cannot fail where the forward order did not.
+        if inv.order().is_err() {
+            inv.steps.clear();
+        }
         inv.seal();
         inv
     }
@@ -319,67 +315,12 @@ impl Plan {
     }
 }
 
-fn has(tp: &TablePlan, kind: StepKind) -> bool {
-    match kind {
-        StepKind::Insert => !tp.inserts.is_empty(),
-        StepKind::Update => !tp.updates.is_empty(),
-        StepKind::Delete => !tp.deletes.is_empty(),
-    }
-}
-
 fn resolve(name: &TableName, context: &TableName) -> TableName {
     if name.schema.is_none() && context.schema.is_some() {
         TableName { schema: context.schema.clone(), name: name.name.clone() }
     } else {
         name.clone()
     }
-}
-
-/// Orders inserted rows so referenced rows come first, deleted rows so
-/// referencing rows go first. Rows are otherwise kept in key order.
-fn sort_self_referencing(tp: &mut TablePlan, deferred: &mut bool) {
-    let key_len = tp.key_len;
-    for rows in [&mut tp.inserts, &mut tp.deletes] {
-        rows.sort_by(|a, b| key_cmp(&a[..key_len], &b[..key_len]));
-    }
-    if tp.self_refs.is_empty() {
-        return;
-    }
-    let refs = tp.self_refs.clone();
-    let sort = |rows: &mut Vec<Vec<Value>>, reverse: bool, deferred: &mut bool| {
-        // Map each row's referenced-column values to its index.
-        let mut deps = vec![Vec::new(); rows.len()];
-        for r in &refs {
-            let by_ref: HashMap<String, usize> =
-                rows.iter().enumerate().map(|(i, row)| (key_string(row, &r.ref_columns), i)).collect();
-            for (i, row) in rows.iter().enumerate() {
-                if r.columns.iter().any(|&c| row[c].is_null()) {
-                    continue;
-                }
-                if let Some(&parent) = by_ref.get(&key_string(row, &r.columns)) {
-                    deps[i].push(parent);
-                }
-            }
-        }
-        let (mut order, cyclic) = graph::rows_parents_first(rows.len(), &deps);
-        *deferred |= cyclic;
-        if reverse {
-            order.reverse();
-        }
-        let mut taken: Vec<Option<Vec<Value>>> = rows.drain(..).map(Some).collect();
-        rows.extend(order.into_iter().filter_map(|i| taken[i].take()));
-    };
-    sort(&mut tp.inserts, false, deferred);
-    sort(&mut tp.deletes, true, deferred);
-}
-
-fn key_string(row: &[Value], cols: &[usize]) -> String {
-    let mut s = String::new();
-    for &c in cols {
-        s.push_str(&serde_json::to_string(&row[c]).unwrap_or_default());
-        s.push('\u{1f}');
-    }
-    s
 }
 
 #[cfg(test)]
@@ -440,6 +381,32 @@ mod tests {
         Plan::build(ep("src"), ep("dst"), Profile::strict(), tables, catalog, "t".into())
     }
 
+    fn unique(mut t: Table, cols: &[&str]) -> Table {
+        t.unique.push(cols.iter().map(|c| (*c).to_owned()).collect());
+        t
+    }
+
+    /// `"insert emp 3"`-style trace of the execution order.
+    fn trace(plan: &Plan) -> Vec<String> {
+        let mut out = Vec::new();
+        for st in &plan.steps {
+            let tp = &plan.tables[st.table];
+            for &r in &st.rows {
+                let key = match st.kind {
+                    StepKind::Insert => &tp.inserts[r][0],
+                    StepKind::Update => &tp.updates[r].old[0],
+                    StepKind::Delete => &tp.deletes[r][0],
+                };
+                out.push(format!("{} {} {key}", format!("{:?}", st.kind).to_lowercase(), tp.table.name));
+            }
+        }
+        out
+    }
+
+    fn upd(id: i128, old: i128, new: i128) -> Update {
+        Update { old: row(&[Some(id), Some(old)]), new: row(&[Some(id), Some(new)]), changed: vec![1] }
+    }
+
     #[test]
     fn orders_steps_by_foreign_keys() {
         let catalog = Catalog {
@@ -455,9 +422,7 @@ mod tests {
         customers.inserts.push(row(&[Some(1)]));
         customers.deletes.push(row(&[Some(2)]));
         let plan = build(vec![orders, customers], &catalog).expect("plan");
-        let names: Vec<String> =
-            plan.steps.iter().map(|s| format!("{:?} {}", s.kind, plan.tables[s.table].table.name)).collect();
-        assert_eq!(names, ["Insert customers", "Insert orders", "Delete orders", "Delete customers"]);
+        assert_eq!(trace(&plan), ["insert customers 1", "insert orders 10", "delete orders 11", "delete customers 2"]);
     }
 
     #[test]
@@ -467,14 +432,30 @@ mod tests {
         emp.inserts = vec![row(&[Some(1), Some(3)]), row(&[Some(2), Some(1)]), row(&[Some(3), None])];
         emp.deletes = vec![row(&[Some(7), None]), row(&[Some(8), Some(7)])];
         let plan = build(vec![emp], &catalog).expect("plan");
-        let ids = |rows: &[Vec<Value>]| rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>();
-        assert_eq!(ids(&plan.tables[0].inserts), [Value::Int(3), Value::Int(1), Value::Int(2)]);
-        assert_eq!(ids(&plan.tables[0].deletes), [Value::Int(8), Value::Int(7)]);
+        assert_eq!(trace(&plan), ["insert emp 3", "insert emp 1", "insert emp 2", "delete emp 8", "delete emp 7"]);
         assert!(!plan.requires_deferred_constraints);
     }
 
     #[test]
-    fn non_deferrable_cycle_is_rejected_and_deferrable_is_flagged() {
+    fn table_cycles_without_row_cycles_need_nothing_special() {
+        // a.b_id → b, b.a_id → a, but the new rows do not point at each other.
+        let catalog = Catalog {
+            tables: vec![
+                table("a", &["id", "b_id"], vec![fk("b_id", "b", false)]),
+                table("b", &["id", "a_id"], vec![fk("a_id", "a", false)]),
+            ],
+        };
+        let mut a = tp("a", &["id", "b_id"]);
+        a.inserts.push(row(&[Some(1), Some(5)]));
+        let mut b = tp("b", &["id", "a_id"]);
+        b.inserts.push(row(&[Some(5), None]));
+        let plan = build(vec![a, b], &catalog).expect("plan");
+        assert_eq!(trace(&plan), ["insert b 5", "insert a 1"]);
+        assert!(!plan.requires_deferred_constraints);
+    }
+
+    #[test]
+    fn row_cycles_are_deferred_or_refused() {
         for deferrable in [false, true] {
             let catalog = Catalog {
                 tables: vec![
@@ -486,30 +467,65 @@ mod tests {
             a.inserts.push(row(&[Some(1), Some(1)]));
             let mut b = tp("b", &["id", "a_id"]);
             b.inserts.push(row(&[Some(1), Some(1)]));
-            let result = build(vec![a, b], &catalog);
-            if deferrable {
-                assert!(result.expect("plan").requires_deferred_constraints);
-            } else {
-                assert!(matches!(result, Err(PlanError::Cycle(_))));
+            match build(vec![a, b], &catalog) {
+                Ok(plan) => assert!(deferrable && plan.requires_deferred_constraints),
+                Err(PlanError::RowCycle(msg)) => assert!(!deferrable && msg.contains("reference each other"), "{msg}"),
+                Err(e) => panic!("{e}"),
             }
         }
     }
 
     #[test]
+    fn unique_values_are_released_before_they_are_claimed() {
+        let catalog = Catalog { tables: vec![unique(table("users", &["id", "email"], vec![]), &["email"])] };
+        let mut users = tp("users", &["id", "email"]);
+        // Row 1 moves 10 → 20, row 2 moves 20 → 30 (a chain), row 3 is
+        // deleted and frees 40, which new row 4 takes.
+        users.updates = vec![upd(1, 10, 20), upd(2, 20, 30)];
+        users.deletes.push(row(&[Some(3), Some(40)]));
+        users.inserts.push(row(&[Some(4), Some(40)]));
+        let plan = build(vec![users], &catalog).expect("plan");
+        let t = trace(&plan);
+        let at = |s: &str| t.iter().position(|x| x == s).unwrap_or_else(|| panic!("{s} in {t:?}"));
+        assert!(at("update users 2") < at("update users 1"), "{t:?}");
+        assert!(at("delete users 3") < at("insert users 4"), "{t:?}");
+    }
+
+    #[test]
+    fn unique_swaps_are_refused_with_the_rows_named() {
+        let catalog = Catalog { tables: vec![unique(table("users", &["id", "email"], vec![]), &["email"])] };
+        let mut users = tp("users", &["id", "email"]);
+        users.updates = vec![upd(1, 10, 20), upd(2, 20, 10)];
+        match build(vec![users], &catalog) {
+            Err(PlanError::RowCycle(msg)) => {
+                assert!(
+                    msg.contains("unique value is swapped") && msg.contains("users (1)") && msg.contains("users (2)"),
+                    "{msg}"
+                );
+            }
+            other => panic!("expected a refused swap, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn inverse_and_file_round_trip() {
-        let catalog = Catalog { tables: vec![table("t", &["id", "v"], vec![])] };
+        let catalog = Catalog { tables: vec![unique(table("t", &["id", "v"], vec![]), &["v"])] };
         let mut t = tp("t", &["id", "v"]);
         t.inserts.push(row(&[Some(1), Some(1)]));
-        t.updates.push(Update { old: row(&[Some(2), Some(5)]), new: row(&[Some(2), Some(6)]), changed: vec![1] });
+        t.updates.push(upd(2, 5, 6));
+        t.deletes.push(row(&[Some(3), Some(6)]));
         let plan = build(vec![t], &catalog).expect("plan");
+        assert_eq!(trace(&plan), ["insert t 1", "delete t 3", "update t 2"]);
         let inv = plan.inverse();
-        assert_eq!(inv.tables[0].deletes, vec![row(&[Some(1), Some(1)])]);
-        assert_eq!(inv.tables[0].updates[0].new, row(&[Some(2), Some(5)]));
+        // Undo: row 2 must give 6 back before row 3 is re-inserted with it.
+        assert_eq!(trace(&inv), ["update t 2", "insert t 3", "delete t 1"]);
         assert_eq!(inv.inverse().tables, plan.tables);
 
         let text = plan.to_json();
         assert_eq!(Plan::from_json(&text).expect("valid"), plan);
         let tampered = text.replacen("\"6\"", "\"7\"", 1);
         assert_eq!(Plan::from_json(&tampered), Err(PlanError::Hash));
+        let old = text.replacen("trueup.plan/2", "trueup.plan/1", 1);
+        assert!(matches!(Plan::from_json(&old), Err(PlanError::Format(_))));
     }
 }

@@ -215,14 +215,25 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
         ));
     }
     let plan = if opts.plan {
-        let plan = Plan::build(
+        let built = Plan::build(
             report.source.clone(),
             report.target.clone(),
             opts.profile.clone(),
             plans,
             &target_catalog,
             started_at,
-        )?;
+        );
+        let plan = match built {
+            Ok(plan) => plan,
+            // The diff is still valid; only the plan is impossible.
+            Err(PlanError::RowCycle(why)) => {
+                report.notes.push(format!("no plan written: no statement order can apply it ({why})"));
+                report.elapsed_ms = started.elapsed().as_millis() as u64;
+                report.finish();
+                return Ok(DiffOutcome { report, plan: None });
+            }
+            Err(e) => return Err(e.into()),
+        };
         if plan.tables.iter().any(|t| t.columns.iter().any(|c| c.identity_always) && !t.inserts.is_empty()) {
             report.notes.push(
                 "the plan inserts explicit values into identity columns; advance their sequences after applying".into(),

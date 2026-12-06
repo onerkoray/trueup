@@ -176,17 +176,33 @@ Direction: a plan makes **target** equal to **source**.
 
 ### Ordering
 
-The target catalog's foreign keys form a directed graph. trueup computes
-strongly connected components (Tarjan) and a topological order of the
-condensation:
+Ordering is decided per **row operation**, not per table
+(`trueup_plan::order`). Every insert, update and delete is a node; an edge
+means "must run before":
 
-* `DELETE`s run children first, `INSERT`s and `UPDATE`s parents first.
-* **Self-referencing tables** (e.g. `employee.manager_id`) are ordered at row
-  level: inserted rows are topologically sorted by their in-table references,
-  deletions in reverse.
-* **Multi-table cycles** are executed with deferred constraints when the
-  engine and constraint allow it; otherwise the plan is rejected with the
-  cycle named. (Two-phase NULL-then-UPDATE is on the roadmap.)
+* **Foreign keys** (target catalog, including self-references): a parent
+  row is inserted before rows that point to it; a row stops pointing at a
+  parent (update or delete) before that parent is deleted.
+* **Unique constraints and unique indexes** (non-partial, on plain
+  columns): the operation that releases a value (a delete, or an update
+  moving away from it) runs before the operation that claims it (an insert,
+  or an update moving to it). Chains such as `a → b, b → c` therefore apply
+  in the right order, and a deleted row's value can be reused by a new row.
+
+Ready operations are taken in phase order (inserts, updates, deletes), then
+by the table-level foreign-key order, then by key, so a plan without
+conflicts has the familiar shape; consecutive operations on the same table
+and kind form one step (inserts are batched within it). Deletes run as late
+as their edges allow, which keeps `ON DELETE CASCADE` from reaching rows
+that are still to be repointed.
+
+A **real cycle** — two rows swapping a unique value, or two new rows that
+reference each other — is executed with deferred checks when every
+constraint in it is deferrable. Otherwise the plan is refused before
+anything runs, with the rows named; the diff report is still produced and
+carries the reason. (Unique constraints are treated as non-deferrable.)
+
+Plan files are format `trueup.plan/2`: steps list the row indices they run.
 
 ### Guards
 
