@@ -187,7 +187,7 @@ jobs:
         with:
           source: sqlite://prod.db
           target: sqlite://staging.db
-          version: v0.4.1
+          version: v0.5.0
           fail-on-difference: "false"
           comment: never
       - name: Check outputs
