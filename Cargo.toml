@@ -10,7 +10,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0-beta.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -43,11 +43,11 @@ tokio-postgres-rustls = "0.14"
 unicode-normalization = "0.1"
 uuid = "1"
 
-trueup-core = { path = "crates/trueup-core", version = "0.2.0-beta.1" }
-trueup-plan = { path = "crates/trueup-plan", version = "0.2.0-beta.1" }
-trueup-sql = { path = "crates/trueup-sql", version = "0.2.0-beta.1" }
-trueup-connect = { path = "crates/trueup-connect", version = "0.2.0-beta.1", default-features = false }
-trueup-engine = { path = "crates/trueup-engine", version = "0.2.0-beta.1" }
+trueup-core = { path = "crates/trueup-core", version = "0.3.0" }
+trueup-plan = { path = "crates/trueup-plan", version = "0.3.0" }
+trueup-sql = { path = "crates/trueup-sql", version = "0.3.0" }
+trueup-connect = { path = "crates/trueup-connect", version = "0.3.0", default-features = false }
+trueup-engine = { path = "crates/trueup-engine", version = "0.3.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

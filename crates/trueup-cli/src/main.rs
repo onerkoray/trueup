@@ -90,6 +90,10 @@ struct DiffArgs {
     /// Bisect: stream a differing range once it has at most this many rows.
     #[arg(long, default_value_t = 10_000)]
     segment_rows: u64,
+    /// Bisect: parallel connections per side (PostgreSQL shares one snapshot
+    /// across them; other engines use 1).
+    #[arg(short, long, default_value_t = 4)]
+    jobs: usize,
     /// Write the report here instead of stdout.
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -268,6 +272,7 @@ async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
             StrategyArg::Bisect => Strategy::Bisect,
         },
         segment_rows: args.segment_rows,
+        jobs: args.jobs.max(1),
         ..DiffOptions::default()
     };
     let mut source = Connection::open(&args.source).await.context("opening source")?;

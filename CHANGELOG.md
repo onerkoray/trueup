@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.3.0
+
+- Parallel bisection (`--jobs`, default 4): on PostgreSQL, extra connections
+  import the main connection's snapshot (`pg_export_snapshot` / `SET
+  TRANSACTION SNAPSHOT`), so every worker reads exactly the same data.
+  MySQL/MariaDB and SQLite cannot share a snapshot between connections and
+  stay on one.
+- Tagged releases build and attach the Linux, macOS and Windows packages
+  automatically.
 
 - In-database row fingerprints (`FINGERPRINT_VERSION` 1): specification, Rust
   reference, SQL for PostgreSQL and MySQL/MariaDB, and a Rust-backed SQLite

@@ -117,8 +117,21 @@ text, numeric, timestamptz, boolean), target differing in 3 updates,
 
 On this machine both databases share two cores and the network is free, so
 streaming finishes first (7 s vs 10.6 s). Bisection pays off when the
-network, not the database, is the bottleneck. Parallel segment workers on
-an exported snapshot are the next step (ROADMAP v0.3).
+network, not the database, is the bottleneck.
+
+### Parallel segments
+
+Each level of the bisection cuts its segments into jobs of adjacent
+segments and runs them on `--jobs` connection pairs at once. On PostgreSQL
+the extra connections import the main connection's snapshot with
+`SET TRANSACTION SNAPSHOT`, so all of them read the same data; a test
+commits a row after the snapshot and checks that no worker sees it.
+MySQL/MariaDB (no snapshot export) and SQLite run one job.
+
+The machine these numbers come from has two cores shared by both servers
+and trueup, so `--jobs 4` measured the same as `--jobs 1` there; the
+benefit needs database servers with idle cores. No speed-up is claimed
+until it is measured on such a server.
 
 ### Tests
 

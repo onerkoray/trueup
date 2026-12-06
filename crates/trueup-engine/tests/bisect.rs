@@ -242,3 +242,38 @@ async fn run_any(url: &str, strategy: Strategy) -> DiffOutcome {
     let mut t = Connection::open(url).await.expect("target");
     diff(&mut s, &mut t, &DiffOptions { strategy, ..DiffOptions::default() }).await.expect("diff")
 }
+
+/// Workers must read the leader's snapshot, not "now": a row committed
+/// after the snapshot was taken is invisible to every worker.
+#[tokio::test]
+async fn postgres_workers_share_the_snapshot() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let Some(url) = create(Engine::Postgres, "snapshot", &dir, false).await else { return };
+    let mut leader = Connection::open(&url).await.expect("leader");
+    let table = leader.catalog(&[]).await.expect("catalog").tables.into_iter().next().expect("items");
+    leader.begin_snapshot().await.expect("snapshot");
+    let keys = table.primary_key.clone();
+    let all = trueup_connect::KeyRange::all();
+    let before = leader.count(&table, &keys, &all).await.expect("count");
+
+    let (writer, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.expect("writer");
+    tokio::spawn(conn);
+    writer
+        .batch_execute("INSERT INTO items VALUES ('zz', 1, 'late', 1, '2024-01-01', true)")
+        .await
+        .expect("concurrent insert");
+
+    let mut workers = leader.workers(3).await.expect("workers");
+    assert_eq!(workers.len(), 3);
+    for w in &mut workers {
+        assert_eq!(w.count(&table, &keys, &all).await.expect("worker count"), before);
+    }
+    leader.end_snapshot().await.expect("end");
+    assert_eq!(leader.count(&table, &keys, &all).await.expect("fresh count"), before + 1);
+
+    // Engines that cannot share a snapshot offer no workers.
+    let lite = create(Engine::Sqlite, "snapshot_lite", &dir, false).await.expect("sqlite");
+    let mut c = Connection::open(&lite).await.expect("sqlite");
+    c.begin_snapshot().await.expect("snapshot");
+    assert!(c.workers(3).await.expect("workers").is_empty());
+}

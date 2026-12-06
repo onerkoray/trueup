@@ -63,6 +63,10 @@ pub struct DiffOptions {
     pub segment_rows: u64,
     /// `bisect`: how many sub-ranges a differing range is split into.
     pub fanout: u64,
+    /// `bisect`: parallel connection pairs (including the main pair). Only
+    /// engines that can share one snapshot between connections (PostgreSQL)
+    /// get extra connections; others use one.
+    pub jobs: usize,
 }
 
 /// Comparison strategy (ARCHITECTURE.md §7).
@@ -90,6 +94,7 @@ impl Default for DiffOptions {
             strategy: Strategy::Auto,
             segment_rows: 10_000,
             fanout: 32,
+            jobs: 4,
         }
     }
 }
@@ -156,6 +161,7 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
     }
     let mut plan_budget = opts.max_plan_changes;
     let comparison: Result<_> = async {
+        let mut workers = open_workers(source, target, opts).await?;
         let mut plans = Vec::new();
         for s in selected {
             let Some(t) = find(&target_catalog, &s.name) else {
@@ -174,7 +180,8 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
                     continue;
                 }
             };
-            let (table_report, table_plan) = diff_table(source, target, s, t, &cmp, opts, &mut plan_budget).await?;
+            let (table_report, table_plan) =
+                diff_table(source, target, &mut workers, s, t, &cmp, opts, &mut plan_budget).await?;
             report.tables.push(table_report);
             if let Some(tp) = table_plan {
                 plans.push(tp);
@@ -223,6 +230,26 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
     report.elapsed_ms = started.elapsed().as_millis() as u64;
     report.finish();
     Ok(DiffOutcome { report, plan })
+}
+
+/// Opens `opts.jobs - 1` extra connection pairs on the snapshots already
+/// open, where both engines can share a snapshot (otherwise none: running
+/// MySQL/MariaDB or SQLite work on several connections would compare
+/// different points in time).
+async fn open_workers(source: &mut Connection, target: &mut Connection, opts: &DiffOptions) -> Result<Workers> {
+    let extra = opts.jobs.saturating_sub(1);
+    if extra == 0 || opts.strategy == Strategy::Stream {
+        return Ok(Vec::new());
+    }
+    let sw = source.workers(extra).await?;
+    if sw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tw = target.workers(extra).await?;
+    if tw.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sw.into_iter().zip(tw).collect())
 }
 
 /// Reads one row and computes its normalised key, checking order.
@@ -506,13 +533,26 @@ struct Pending {
     target_rows: u64,
 }
 
-/// Splits ranges into segments, fingerprints all segments of a range in one
-/// pass per side (both sides concurrently), and descends only into segments
-/// whose fingerprints differ. Segments small enough are merged row by row.
+/// Fingerprint work for a run of adjacent segments: `range` split at `bounds`.
+struct Job {
+    range: KeyRange,
+    bounds: Vec<Vec<Value>>,
+}
+
+/// Extra connection pairs reading the same snapshots as the main pair.
+pub(crate) type Workers = Vec<(Connection, Connection)>;
+
+/// Bisects level by level. On each level, differing ranges are split at
+/// boundaries from their larger side; the resulting segments are cut into
+/// jobs of adjacent segments, and jobs run in parallel on the main
+/// connection pair plus any snapshot-sharing workers (each job: one pass
+/// per side, both sides concurrently). Small differing ranges are merged
+/// row by row on the main pair.
 #[allow(clippy::too_many_arguments)]
 async fn bisect(
     source: &mut Connection,
     target: &mut Connection,
+    workers: &mut Workers,
     s: &Table,
     t: &Table,
     cmp: &RowComparator,
@@ -526,70 +566,112 @@ async fn bisect(
     };
     let leaf = state.opts.segment_rows.max(1);
     let fanout = state.opts.fanout.max(2);
+    let lanes = workers.len() + 1;
     let all = KeyRange::all();
     let (source_rows, target_rows) =
         futures_util::future::try_join(source.count(s, &keys, &all), target.count(t, &keys, &all)).await?;
-    // Depth-first in key order keeps the work list small.
-    let mut work = vec![Pending { range: all, source_rows, target_rows }];
-    while let Some(p) = work.pop() {
-        let larger = p.source_rows.max(p.target_rows);
-        if larger <= leaf {
-            merge_range(source, target, s, t, cmp, state, &p.range, plan_budget).await?;
-            continue;
-        }
-        let step = larger.div_ceil(fanout).max(leaf / 4).max(1);
-        // Boundaries from the larger side, kept in source terms.
-        let bounds = if p.source_rows >= p.target_rows {
-            source.boundaries(s, &keys, &p.range, step).await?
-        } else {
-            let b = target.boundaries(t, &keys, &align_range(&p.range, s, t, cmp), step).await?;
-            b.into_iter()
-                .map(|k| align_range(&KeyRange { lo: Some(k), hi: None }, t, s, cmp).lo.unwrap_or_default())
-                .collect()
-        };
-        state.r.rows_streamed += bounds.len() as u64;
-        if bounds.is_empty() {
-            merge_range(source, target, s, t, cmp, state, &p.range, plan_budget).await?;
-            continue;
-        }
-        let target_range = align_range(&p.range, s, t, cmp);
-        let target_bounds: Vec<Vec<Value>> = bounds
-            .iter()
-            .map(|b| align_range(&KeyRange { lo: Some(b.clone()), hi: None }, s, t, cmp).lo.unwrap_or_default())
-            .collect();
-        let (fs, ft) = futures_util::future::try_join(
-            source.fingerprints(s, &sc, &keys, &p.range, &bounds, cmp.profile()),
-            target.fingerprints(t, &tc, &keys, &target_range, &target_bounds, cmp.profile()),
-        )
-        .await?;
-        let fs = fs.ok_or_else(|| ConnectError::Unsupported(format!("cannot fingerprint {}", s.name)))?;
-        let ft = ft.ok_or_else(|| ConnectError::Unsupported(format!("cannot fingerprint {}", t.name)))?;
-        state.r.segments += fs.len() as u64;
-        let mut edges = Vec::with_capacity(bounds.len() + 2);
-        edges.push(p.range.lo.clone());
-        edges.extend(bounds.into_iter().map(Some));
-        edges.push(p.range.hi.clone());
-        // Push in reverse so the lowest segment is processed first.
-        for (i, w) in edges.windows(2).enumerate().rev() {
-            if fs[i] == ft[i] {
-                state.r.equal += fs[i].rows;
-                state.r.source_rows += fs[i].rows;
-                state.r.target_rows += ft[i].rows;
+    let mut frontier = vec![Pending { range: all, source_rows, target_rows }];
+    while !frontier.is_empty() {
+        let mut jobs = Vec::new();
+        for p in frontier.drain(..) {
+            let larger = p.source_rows.max(p.target_rows);
+            if larger <= leaf {
+                merge_range(source, target, s, t, cmp, state, &p.range, plan_budget).await?;
+                continue;
+            }
+            let step = larger.div_ceil(fanout).max(leaf / 4).max(1);
+            // Boundaries from the larger side, kept in source terms.
+            let bounds = if p.source_rows >= p.target_rows {
+                source.boundaries(s, &keys, &p.range, step).await?
             } else {
-                work.push(Pending {
-                    range: KeyRange { lo: w[0].clone(), hi: w[1].clone() },
-                    source_rows: fs[i].rows,
-                    target_rows: ft[i].rows,
+                let b = target.boundaries(t, &keys, &align_range(&p.range, s, t, cmp), step).await?;
+                b.into_iter().map(|k| align_key(k, t, s, cmp)).collect()
+            };
+            state.r.rows_streamed += bounds.len() as u64;
+            if bounds.is_empty() {
+                merge_range(source, target, s, t, cmp, state, &p.range, plan_budget).await?;
+                continue;
+            }
+            let mut edges = Vec::with_capacity(bounds.len() + 2);
+            edges.push(p.range.lo.clone());
+            edges.extend(bounds.into_iter().map(Some));
+            edges.push(p.range.hi.clone());
+            let segments = edges.len() - 1;
+            let per_job = segments.div_ceil(lanes);
+            let mut a = 0;
+            while a < segments {
+                let b = (a + per_job).min(segments);
+                jobs.push(Job {
+                    range: KeyRange { lo: edges[a].clone(), hi: edges[b].clone() },
+                    bounds: edges[a + 1..b].iter().flatten().cloned().collect(),
                 });
+                a = b;
+            }
+        }
+        if jobs.is_empty() {
+            break;
+        }
+        // Round-robin the jobs over the lanes; lanes run concurrently.
+        let mut lanes_io: Vec<(&mut Connection, &mut Connection)> = vec![(&mut *source, &mut *target)];
+        lanes_io.extend(workers.iter_mut().map(|(a, b)| (a, b)));
+        let n = lanes_io.len();
+        let tasks = lanes_io.into_iter().enumerate().map(|(lane, (src, tgt))| {
+            let jobs = &jobs;
+            let (keys, sc, tc) = (&keys, &sc, &tc);
+            async move {
+                let mut out = Vec::new();
+                for (j, job) in jobs.iter().enumerate().skip(lane).step_by(n) {
+                    let target_range = align_range(&job.range, s, t, cmp);
+                    let target_bounds: Vec<Vec<Value>> =
+                        job.bounds.iter().map(|b| align_key(b.clone(), s, t, cmp)).collect();
+                    let (fs, ft) = futures_util::future::try_join(
+                        src.fingerprints(s, sc, keys, &job.range, &job.bounds, cmp.profile()),
+                        tgt.fingerprints(t, tc, keys, &target_range, &target_bounds, cmp.profile()),
+                    )
+                    .await?;
+                    let fs = fs.ok_or_else(|| ConnectError::Unsupported(format!("cannot fingerprint {}", s.name)))?;
+                    let ft = ft.ok_or_else(|| ConnectError::Unsupported(format!("cannot fingerprint {}", t.name)))?;
+                    out.push((j, fs, ft));
+                }
+                Ok::<_, EngineError>(out)
+            }
+        });
+        let mut results: Vec<_> = futures_util::future::try_join_all(tasks).await?.into_iter().flatten().collect();
+        results.sort_by_key(|(j, _, _)| *j);
+        for (j, fs, ft) in results {
+            let job = &jobs[j];
+            state.r.segments += fs.len() as u64;
+            let mut edges = Vec::with_capacity(job.bounds.len() + 2);
+            edges.push(job.range.lo.clone());
+            edges.extend(job.bounds.iter().cloned().map(Some));
+            edges.push(job.range.hi.clone());
+            for (i, w) in edges.windows(2).enumerate() {
+                if fs[i] == ft[i] {
+                    state.r.equal += fs[i].rows;
+                    state.r.source_rows += fs[i].rows;
+                    state.r.target_rows += ft[i].rows;
+                } else {
+                    frontier.push(Pending {
+                        range: KeyRange { lo: w[0].clone(), hi: w[1].clone() },
+                        source_rows: fs[i].rows,
+                        target_rows: ft[i].rows,
+                    });
+                }
             }
         }
     }
     Ok(())
 }
 
+fn align_key(k: Vec<Value>, from: &Table, to: &Table, cmp: &RowComparator) -> Vec<Value> {
+    align_range(&KeyRange { lo: Some(k), hi: None }, from, to, cmp).lo.unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn diff_table(
     source: &mut Connection,
     target: &mut Connection,
+    workers: &mut Workers,
     s: &Table,
     t: &Table,
     cmp: &RowComparator,
@@ -618,7 +700,7 @@ async fn diff_table(
     match blocker {
         None => {
             state.r.strategy = "bisect".into();
-            bisect(source, target, s, t, cmp, &mut state, plan_budget).await?;
+            bisect(source, target, workers, s, t, cmp, &mut state, plan_budget).await?;
         }
         Some(reason) => {
             state.r.strategy = "stream".into();
