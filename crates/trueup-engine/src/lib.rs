@@ -126,6 +126,7 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
     let target_catalog = target.catalog(&opts.schemas).await?;
     let mut report = Report {
         format: report::REPORT_FORMAT.to_owned(),
+        generator: format!("trueup {}", env!("CARGO_PKG_VERSION")),
         started_at: started_at.clone(),
         source: endpoint(source),
         target: endpoint(target),

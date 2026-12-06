@@ -9,18 +9,18 @@
 [![Release](https://img.shields.io/github/v/release/onerkoray/trueup?include_prereleases&label=release)](https://github.com/onerkoray/trueup/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Download](https://github.com/onerkoray/trueup/releases/tag/v0.3.0) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
+[Download](https://github.com/onerkoray/trueup/releases/tag/v0.4.0) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
 
 Use trueup to validate a migration, compare staging with a reference database, or reconcile selected tables across engines. A comparison reports rows found on only one side and shows which columns changed on matching rows. It can also produce a plan that brings the **target** into line with the **source**.
 
 ## Install
 
-Download **v0.3.0**, extract the archive, and put `trueup` or `trueup.exe` on your PATH. GitHub Releases includes SHA-256 checksums and builds for Linux x64, Windows x64, and macOS Intel and Apple Silicon. [Release assets](https://github.com/onerkoray/trueup/releases/tag/v0.3.0)
+Download **v0.4.0**, extract the archive, and put `trueup` or `trueup.exe` on your PATH. GitHub Releases includes SHA-256 checksums and builds for Linux x64, Windows x64, and macOS Intel and Apple Silicon. [Release assets](https://github.com/onerkoray/trueup/releases/tag/v0.4.0)
 
 Build from the same tag with Rust 1.89 or later and a C toolchain for bundled SQLite:
 
 ```sh
-cargo install --locked --git https://github.com/onerkoray/trueup   --tag v0.3.0 trueup-cli
+cargo install --locked --git https://github.com/onerkoray/trueup   --tag v0.4.0 trueup-cli
 ```
 
 ## Compare, review, apply, undo
@@ -79,6 +79,45 @@ MariaDB and SQLite cannot share a snapshot across connections and use one.
 
 On one machine with no network cost, streaming can still be faster; the
 fingerprints trade database CPU for network transfer.
+
+## GitHub Action
+
+Check a migration, a replica or a seeded staging database on every pull
+request. The action downloads the release binary, verifies its checksum,
+writes the report to the job summary and keeps **one** comment on the pull
+request up to date.
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: onerkoray/trueup@v0.4.0
+        with:
+          source: ${{ secrets.REFERENCE_DB_URL }}
+          target: ${{ secrets.STAGING_DB_URL }}
+          args: --table orders --table customers
+```
+
+| input | default | |
+|---|---|---|
+| `source`, `target` | required | connection strings; pass them from secrets, they are masked and never placed on a command line |
+| `args` | | extra `trueup diff` arguments |
+| `fail-on-difference` | `true` | fail the step when the databases differ |
+| `comment` | `auto` | `auto`, `always` or `never` |
+| `comment-id` | `default` | separate sticky comments for several checks in one PR |
+| `show-rows` | `false` | include example keys and values; off because comments can be public |
+| `plan` | | write a sync plan (upload it with `actions/upload-artifact`) |
+| `version` / `binary` | action tag / | pin a release, or use a binary you built |
+
+Outputs: `differences`, `exit-code`, `report-markdown`, `report-json`,
+`comment-url`. Names and values in the comment are escaped, so database
+content cannot format it or mention anyone. Pull requests from forks get a
+read-only token; the action then reports in the job summary only.
 
 ## Supported engines
 

@@ -1,0 +1,93 @@
+name: Action self-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: action-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    name: trueup action on SQLite fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +stable build --locked --release -p trueup-cli
+      - name: Fixture databases
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          d = "examples/quickstart/"
+          for name in ("prod", "staging"):
+              c = sqlite3.connect(f"{name}.db")
+              c.executescript(open(d + "schema.sql").read())
+              c.executescript(open(d + name + ".sql").read())
+              c.commit()
+          PY
+
+      - id: differ
+        name: Differences are reported, not failed
+        uses: ./
+        with:
+          source: sqlite://prod.db
+          target: sqlite://staging.db
+          binary: target/release/trueup
+          fail-on-difference: "false"
+          comment-id: selftest
+          show-rows: "true"
+      - name: Check outputs
+        env:
+          DIFFERENCES: ${{ steps.differ.outputs.differences }}
+          CODE: ${{ steps.differ.outputs.exit-code }}
+          JSON: ${{ steps.differ.outputs.report-json }}
+        run: |
+          test "$DIFFERENCES" = true
+          test "$CODE" = 1
+          python3 -c "import json,sys; r=json.load(open(sys.argv[1])); assert r['totals']['changed'] == 2, r['totals']" "$JSON"
+
+      - id: identical
+        name: Identical databases update the same comment
+        uses: ./
+        with:
+          source: sqlite://prod.db
+          target: sqlite://prod.db
+          binary: target/release/trueup
+          comment-id: selftest
+      - name: Exactly one sticky comment
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          DIFFERENCES: ${{ steps.identical.outputs.differences }}
+        run: |
+          test "$DIFFERENCES" = false
+          n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" \
+            --jq '[.[] | select(.body | startswith("<!-- trueup-report:selftest -->"))] | length')
+          echo "sticky comments: $n"
+          test "$n" = 1
+
+      - id: strict
+        name: Differences fail the step by default
+        continue-on-error: true
+        uses: ./
+        with:
+          source: sqlite://prod.db
+          target: sqlite://staging.db
+          binary: target/release/trueup
+          comment: never
+      - name: Check it failed
+        env:
+          OUTCOME: ${{ steps.strict.outcome }}
+        run: test "$OUTCOME" = failure

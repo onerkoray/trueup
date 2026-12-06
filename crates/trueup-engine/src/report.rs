@@ -128,6 +128,44 @@ pub struct Report {
     /// Notes the user should read (plan limits, sequences, ...).
     #[serde(default)]
     pub notes: Vec<String>,
+    /// `trueup <version>` that produced the report.
+    #[serde(default)]
+    pub generator: String,
+}
+
+/// Escapes untrusted text (names, URLs, data) for GitHub Markdown: no
+/// formatting, no table breaks, no HTML, no `@mentions`, one line.
+pub fn md_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '|' => out.push_str("&#124;"),
+            '`' => out.push_str("&#96;"),
+            '@' => out.push_str("&#64;"),
+            '*' | '_' | '[' | ']' | '#' | '~' | '\\' | '!' | '$' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\n' | '\r' | '\t' => out.push(' '),
+            c if c.is_control() => out.push('\u{fffd}'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `md_escape` inside `<code>`, cut to `max` characters.
+fn code(text: &str, max: usize) -> String {
+    let cut: String = text.chars().take(max).collect();
+    let ellipsis = if text.chars().count() > max { "…" } else { "" };
+    format!("<code>{}{ellipsis}</code>", md_escape(&cut))
+}
+
+fn key_text(key: &[Value]) -> String {
+    key.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
 
 impl Report {
@@ -181,7 +219,7 @@ impl Report {
             for (c, n) in &t.column_changes {
                 let _ = writeln!(s, "{:<width$}    · {c}: {n} row(s) differ", "");
             }
-            if t.strategy == "bisect" {
+            if t.strategy == "bisect" && t.segments > 0 {
                 let _ = writeln!(
                     s,
                     "{:<width$}    · bisect: {} segment(s), {} of {} row(s) streamed",
@@ -223,35 +261,122 @@ impl Report {
         s
     }
 
-    /// GitHub-flavoured Markdown, suitable for a pull-request comment.
+    /// GitHub-flavoured Markdown for pull-request comments and job
+    /// summaries. Every name and value is escaped, so database content can
+    /// neither format the comment nor mention anyone. Row values appear only
+    /// if the report has samples (`--sample 0` keeps data out entirely).
     pub fn to_markdown(&self) -> String {
         let mut s = String::new();
-        let verdict = if self.has_differences() { "❌ differences found" } else { "✅ identical" };
+        let t = &self.totals;
+        let verdict = if self.has_differences() { "❌ differences" } else { "✅ identical" };
         let _ = writeln!(s, "### trueup: {verdict}\n");
         let _ = writeln!(
             s,
-            "`{}` ({}) → `{}` ({}), profile `{}`\n",
-            self.source.display, self.source.engine, self.target.display, self.target.engine, self.profile.name
+            "{} ({}) → {} ({}) · profile {}\n",
+            code(&self.source.display, 120),
+            md_escape(&self.source.engine),
+            code(&self.target.display, 120),
+            md_escape(&self.target.engine),
+            code(&self.profile.name, 40)
         );
-        let _ = writeln!(s, "| table | equal | only in source | only in target | changed | columns |");
-        let _ = writeln!(s, "|---|---:|---:|---:|---:|---|");
-        for t in &self.tables {
-            let cols = if let TableStatus::Skipped(r) = &t.status {
-                format!("skipped: {r}")
-            } else if matches!(t.status, TableStatus::MissingInSource | TableStatus::MissingInTarget) {
-                format!("{:?}", t.status)
+        if self.has_differences() {
+            let _ = writeln!(
+                s,
+                "**{}** of {} table(s) differ: {} row(s) only in source, {} only in target, {} changed.\n",
+                t.tables_differing, t.tables, t.only_in_source, t.only_in_target, t.changed
+            );
+        }
+        let _ = writeln!(
+            s,
+            "| table | equal | only in source | only in target | changed | differing columns | compared by |"
+        );
+        let _ = writeln!(s, "|---|---:|---:|---:|---:|---|---|");
+        for r in &self.tables {
+            let cols = match &r.status {
+                TableStatus::Skipped(reason) => format!("skipped: {}", md_escape(reason)),
+                TableStatus::MissingInSource => "table missing in source".into(),
+                TableStatus::MissingInTarget => "table missing in target".into(),
+                TableStatus::Compared => r
+                    .column_changes
+                    .iter()
+                    .map(|(c, n)| format!("{} ({n})", code(c, 60)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
+            let via = match r.strategy.as_str() {
+                "bisect" if r.segments == 0 => "row by row".to_owned(),
+                "bisect" => {
+                    let total = (r.source_rows + r.target_rows).max(1);
+                    format!("fingerprints, {:.2} % of rows read", r.rows_streamed as f64 * 100.0 / total as f64)
+                }
+                "" => String::new(),
+                other => md_escape(other),
+            };
+            let icon = if r.differs() {
+                "❌"
+            } else if matches!(r.status, TableStatus::Skipped(_)) {
+                "⚠️"
             } else {
-                t.column_changes.iter().map(|(c, n)| format!("`{c}` ({n})")).collect::<Vec<_>>().join(", ")
+                "✅"
             };
             let _ = writeln!(
                 s,
-                "| `{}` | {} | {} | {} | {} | {} |",
-                t.table, t.equal, t.only_in_source, t.only_in_target, t.changed, cols
+                "| {icon} {} | {} | {} | {} | {} | {cols} | {via} |",
+                code(&r.table, 80),
+                r.equal,
+                r.only_in_source,
+                r.only_in_target,
+                r.changed
             );
         }
-        for n in &self.notes {
-            let _ = writeln!(s, "\n> {n}");
+        for r in self.tables.iter().filter(|r| r.differs()) {
+            let sm = &r.samples;
+            if sm.changed.is_empty() && sm.only_in_source.is_empty() && sm.only_in_target.is_empty() {
+                continue;
+            }
+            let _ = writeln!(s, "\n<details><summary>{}: example rows</summary>\n", code(&r.table, 80));
+            for c in &sm.changed {
+                let _ = writeln!(s, "- changed {}", code(&key_text(&c.key), 80));
+                for (col, a, b) in &c.columns {
+                    let _ = writeln!(
+                        s,
+                        "  - {}: {} → {}",
+                        code(col, 60),
+                        code(&a.to_string(), 80),
+                        code(&b.to_string(), 80)
+                    );
+                }
+            }
+            for k in &sm.only_in_source {
+                let _ = writeln!(s, "- only in source {}", code(&key_text(k), 80));
+            }
+            for k in &sm.only_in_target {
+                let _ = writeln!(s, "- only in target {}", code(&key_text(k), 80));
+            }
+            let _ = writeln!(s, "\n</details>");
         }
+        for n in &self.notes {
+            let _ = writeln!(s, "\n> {}", md_escape(n));
+        }
+        let _ = writeln!(
+            s,
+            "\n<sub>{} · {} ms</sub>",
+            md_escape(if self.generator.is_empty() { "trueup" } else { &self.generator }),
+            self.elapsed_ms
+        );
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untrusted_text_cannot_format_or_mention() {
+        let e = md_escape("x | <img src=x> @octocat `code` **b** [l](u)\nnext");
+        assert!(!e.contains('|') && !e.contains('<') && !e.contains('@') && !e.contains('`') && !e.contains('\n'));
+        assert!(e.contains("&#64;octocat"));
+        assert_eq!(code("abcdef", 3), "<code>abc…</code>");
     }
 }
