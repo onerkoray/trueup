@@ -1921,7 +1921,7 @@ dependencies = [
 
 [[package]]
 name = "trueup-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1938,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "trueup-connect"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "trueup-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "chrono",
@@ -1976,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "trueup-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "trueup-plan"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "serde",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "trueup-sql"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "hex",
  "proptest",

@@ -1,0 +1,98 @@
+name: trueup database diff
+description: >-
+  Compare two databases row by row (PostgreSQL, MySQL, MariaDB, SQLite) and
+  report the differences as a sticky pull-request comment and job summary.
+author: Koray Öner
+branding:
+  icon: database
+  color: green
+
+inputs:
+  source:
+    description: Source connection string (the expected state). Pass it from a secret.
+    required: true
+  target:
+    description: Target connection string (the state to check). Pass it from a secret.
+    required: true
+  args:
+    description: >-
+      Extra `trueup diff` arguments, e.g. `--table orders --profile strict`.
+      Split on whitespace; do not put secrets here.
+    required: false
+    default: ""
+  version:
+    description: >-
+      trueup release to download (`v0.3.0`), or `latest`. Defaults to the
+      action's own tag when it is a release tag, otherwise `latest`.
+    required: false
+    default: ""
+  binary:
+    description: Path to an existing trueup binary; skips the download.
+    required: false
+    default: ""
+  fail-on-difference:
+    description: Fail the step when the databases differ.
+    required: false
+    default: "true"
+  comment:
+    description: >-
+      `auto` posts or updates one comment on pull requests; `always`
+      fails if it cannot; `never` skips commenting.
+    required: false
+    default: auto
+  comment-id:
+    description: Distinguishes several trueup comments on one pull request.
+    required: false
+    default: default
+  show-rows:
+    description: >-
+      Include example keys and changed values in the comment and summary.
+      Off by default: pull-request comments can be public.
+    required: false
+    default: "false"
+  plan:
+    description: Write a synchronisation plan to this path (upload it with actions/upload-artifact).
+    required: false
+    default: ""
+  token:
+    description: Token for downloading the release and commenting.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  differences:
+    description: "`true` if the databases differ."
+    value: ${{ steps.run.outputs.differences }}
+  exit-code:
+    description: trueup's exit code (0 identical, 1 differences, 2 error).
+    value: ${{ steps.run.outputs.exit-code }}
+  report-markdown:
+    description: Path to the Markdown report.
+    value: ${{ steps.run.outputs.report-markdown }}
+  report-json:
+    description: Path to the JSON report (`trueup.report/1`).
+    value: ${{ steps.run.outputs.report-json }}
+  comment-url:
+    description: URL of the pull-request comment, if one was written.
+    value: ${{ steps.run.outputs.comment-url }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        TRUEUP_SOURCE: ${{ inputs.source }}
+        TRUEUP_TARGET: ${{ inputs.target }}
+        INPUT_ARGS: ${{ inputs.args }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_BINARY: ${{ inputs.binary }}
+        INPUT_FAIL_ON_DIFFERENCE: ${{ inputs.fail-on-difference }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_COMMENT_ID: ${{ inputs.comment-id }}
+        INPUT_SHOW_ROWS: ${{ inputs.show-rows }}
+        INPUT_PLAN: ${{ inputs.plan }}
+        ACTION_REF: ${{ github.action_ref }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/action/run.sh"

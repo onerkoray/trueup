@@ -35,7 +35,7 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 
 ## v0.4 — workflow
 
-- GitHub Action: diff on pull request, Markdown summary as a sticky comment
+- [x] GitHub Action: diff on pull request, Markdown summary as a sticky comment
 - Segment attribution: which slices (`country = 'DE'`) concentrate changes
 - HTML report
 - Multi-table cycles via two-phase NULL-then-UPDATE

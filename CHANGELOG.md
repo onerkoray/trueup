@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.0
+
+- GitHub Action (`uses: onerkoray/trueup@v0.4.0`): checksum-verified binary
+  download, job summary, one sticky pull-request comment per `comment-id`,
+  `fail-on-difference`, outputs for later steps. Self-tested on every pull
+  request.
+- Markdown reports escape every name and value (no formatting, HTML or
+  `@mentions` from database content), show the comparison method per table
+  and, when samples are on, example keys and changed values.
+- `--report-json PATH` writes the JSON report alongside any `--format`.
+
 ## v0.3.0
 
 - Parallel bisection (`--jobs`, default 4): on PostgreSQL, extra connections
