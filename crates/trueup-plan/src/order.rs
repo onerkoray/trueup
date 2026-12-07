@@ -14,21 +14,35 @@
 //! conflicts keep the familiar shape and consecutive rows of the same table
 //! and kind are batched into one step. A real cycle (two rows swapping a
 //! unique value, two rows inserted pointing at each other) runs with
-//! deferred checks when every constraint in it is deferrable, and is
-//! otherwise refused with the rows named — before anything is executed.
+//! deferred checks when every constraint in it is deferrable. A cycle made
+//! only of unique constraints can be broken by parking one row on a
+//! temporary value (`lib.rs`, opt-in); anything else is refused with the
+//! rows named — before anything is executed.
+//!
+//! Two updates of the same row (a parked row and its final update) run in
+//! the order their images chain: the one whose `new` is the other's `old`
+//! goes first. That holds for the plan and for its inverse.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 use trueup_core::Value;
 
-use crate::{PlanError, Step, StepKind, TablePlan, graph};
+use crate::{Step, StepKind, TablePlan, graph};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct Op {
-    table: usize,
-    kind: StepKind,
-    row: usize,
+pub(crate) struct Op {
+    pub table: usize,
+    pub kind: StepKind,
+    pub row: usize,
+}
+
+/// No order exists: the operations of one cycle.
+pub(crate) struct Stall {
+    pub cycle: Vec<Op>,
+    /// Every edge of the cycle comes from a unique constraint.
+    pub unique_only: bool,
+    pub message: String,
 }
 
 /// Phase, table rank, table, row: lower runs first among ready operations.
@@ -36,8 +50,12 @@ type Priority = (u8, usize, usize, usize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Why {
-    ForeignKey { deferrable: bool },
+    ForeignKey {
+        deferrable: bool,
+    },
     Unique,
+    /// Two updates of the same row, chained by their images.
+    SameRow,
 }
 
 pub(crate) struct Ordered {
@@ -64,7 +82,7 @@ fn changed(u: &crate::Update, cols: &[usize]) -> bool {
     cols.iter().any(|c| u.changed.contains(c))
 }
 
-pub(crate) fn order(tables: &[TablePlan], parents_first: &[usize]) -> Result<Ordered, PlanError> {
+pub(crate) fn order(tables: &[TablePlan], parents_first: &[usize]) -> Result<Ordered, Stall> {
     // Node ids.
     let mut ops = Vec::new();
     let mut id: HashMap<Op, usize> = HashMap::new();
@@ -130,7 +148,46 @@ pub(crate) fn order(tables: &[TablePlan], parents_first: &[usize]) -> Result<Ord
         }
     }
 
-    // Unique constraints: release before claim.
+    // Several updates of one row run in the order their images chain.
+    for (t, tp) in tables.iter().enumerate() {
+        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, u) in tp.updates.iter().enumerate() {
+            let key = serde_json::to_string(&u.old[..tp.key_len]).unwrap_or_default();
+            by_key.entry(key).or_default().push(i);
+        }
+        for rows in by_key.values().filter(|r| r.len() > 1) {
+            for &a in rows {
+                for &b in rows {
+                    if a != b && tp.updates[a].new == tp.updates[b].old {
+                        edges.push((
+                            id[&Op { table: t, kind: StepKind::Update, row: a }],
+                            id[&Op { table: t, kind: StepKind::Update, row: b }],
+                            Why::SameRow,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // Unique constraints: release before claim. A row never waits on itself:
+    // its own updates are chained above.
+    let row_of: HashMap<usize, String> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| op.kind == StepKind::Update)
+        .map(|(i, op)| {
+            let tp = &tables[op.table];
+            (
+                i,
+                format!(
+                    "{}\u{1f}{}",
+                    op.table,
+                    serde_json::to_string(&tp.updates[op.row].old[..tp.key_len]).unwrap_or_default()
+                ),
+            )
+        })
+        .collect();
     for (t, tp) in tables.iter().enumerate() {
         for cols in &tp.unique {
             let mut released: HashMap<String, Vec<usize>> = HashMap::new();
@@ -149,7 +206,8 @@ pub(crate) fn order(tables: &[TablePlan], parents_first: &[usize]) -> Result<Ord
             let mut claim = |k: Option<String>, me: usize| {
                 if let Some(rs) = k.and_then(|k| released.get(&k)) {
                     for &r in rs {
-                        if r != me {
+                        let same_row = matches!((row_of.get(&r), row_of.get(&me)), (Some(a), Some(b)) if a == b);
+                        if r != me && !same_row {
                             edges.push((r, me, Why::Unique));
                         }
                     }
@@ -200,7 +258,12 @@ pub(crate) fn order(tables: &[TablePlan], parents_first: &[usize]) -> Result<Ord
                 let deferrable =
                     cycle_edges(&cycle, &out_edges).iter().all(|w| matches!(w, Why::ForeignKey { deferrable: true }));
                 if !deferrable {
-                    return Err(PlanError::RowCycle(describe(&cycle, &ops, tables, &out_edges)));
+                    let kinds = cycle_edges(&cycle, &out_edges);
+                    return Err(Stall {
+                        unique_only: kinds.iter().all(|w| matches!(w, Why::Unique | Why::SameRow)),
+                        message: describe(&cycle, &ops, tables, &out_edges),
+                        cycle: cycle.iter().map(|&i| ops[i]).collect(),
+                    });
                 }
                 requires_deferred = true;
                 // Break the cycle at its earliest-priority member.

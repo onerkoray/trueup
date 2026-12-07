@@ -40,7 +40,7 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 - [x] HTML report: one self-contained page, no scripts
 - [x] Row-level ordering: multi-table foreign-key cycles without a row-level cycle apply in one pass
 - [x] Unique constraints: release before claim; swaps detected and refused with the rows named
-- Unique swaps via a temporary value (opt-in)
+- [x] Unique swaps via a temporary value (opt-in, `--park-unique-swaps`)
 
 ## v0.5 — browser
 

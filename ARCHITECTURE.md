@@ -202,6 +202,17 @@ constraint in it is deferrable. Otherwise the plan is refused before
 anything runs, with the rows named; the diff report is still produced and
 carries the reason. (Unique constraints are treated as non-deferrable.)
 
+With `--park-unique-swaps`, a cycle made only of unique constraints is
+broken instead: one update of the cycle is split into a move to a temporary
+value (`NULL` where the column allows it, otherwise an out-of-range integer,
+a `~trueup.park.N` text that fits the declared length, or an `ff…` UUID,
+checked against every value in the plan), and a move from it to the final
+value. Two updates of one row are ordered by their images (the one whose new
+row is the other's old row runs first), so the inverse needs no new parking.
+The plan records how many rows were parked (`parked`). A row outside the plan
+already holding the temporary value makes the apply fail on the constraint,
+and the transaction rolls back.
+
 Plan files are format `trueup.plan/2`: steps list the row indices they run.
 
 ### Guards

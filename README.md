@@ -212,6 +212,7 @@ For MySQL and MariaDB, append `?require_ssl=true` for TLS with certificate and h
 - **Consistent reads.** Each side is scanned in its own snapshot. trueup streams rows in key order and checks that order as it reads.
 - **Foreign-key ordering.** Inserts put parent rows first. Deletes put child rows first. Supported self-references are ordered within the table.
 - **Guarded writes.** Updates and deletes check old values for supported writable columns and must affect the expected number of rows. A failed guard rolls back the transaction. PostgreSQL types without supported equality, such as `json`, cannot participate in this check.
+- **Unique constraints.** A value is released before it is claimed. Rows that swap or rotate unique values have no statement order, so the plan is refused with the rows named; `--park-unique-swaps` moves one row of each swap to a temporary value first (`NULL` where allowed, else an unused value of the column's type) and gives it its final value last, all in the apply's transaction.
 - **Review and undo.** The SQL preview uses the same renderer as `apply`. Run `trueup apply` to enforce the row-count checks and transaction rollback. Keep the inverse plan to restore the affected row values.
 - **MySQL and MariaDB checks.** Apply revalidates target columns and keys under metadata locks and verifies written row values before committing. It requires all writable target columns and a unique, non-null writable key. Tables with triggers or cascading foreign-key actions are outside the supported apply scope.
 

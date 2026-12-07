@@ -114,3 +114,44 @@ async fn swaps_are_refused_but_still_reported() {
     let note = out.report.notes.join("\n");
     assert!(note.contains("unique value is swapped") && note.contains("users (1)"), "{note}");
 }
+
+#[tokio::test]
+async fn swaps_park_on_a_temporary_value_on_every_engine() {
+    let dir = tempfile::tempdir().expect("tmp");
+    for e in [Engine::Sqlite, Engine::Postgres, Engine::Mysql] {
+        let tag = format!("{e:?}").to_lowercase();
+        // Users 1 and 2 swap emails (NOT NULL: parked on a text value); users
+        // 3, 4 and 5 rotate teams (nullable: parked on NULL).
+        let Some(src) = create(
+            e,
+            &format!("{tag}_ps"),
+            &dir,
+            "(1, 'y@', 1), (2, 'x@', 2), (3, 'p@', 40), (4, 'q@', 50), (5, 'r@', 30)",
+        )
+        .await
+        else {
+            continue;
+        };
+        let dst = create(
+            e,
+            &format!("{tag}_pt"),
+            &dir,
+            "(1, 'x@', 1), (2, 'y@', 2), (3, 'p@', 30), (4, 'q@', 40), (5, 'r@', 50)",
+        )
+        .await
+        .expect("dst");
+        let mut s = Connection::open(&src).await.expect("source");
+        let mut t = Connection::open(&dst).await.expect("target");
+        let opts = DiffOptions { plan: true, park_unique_swaps: true, ..DiffOptions::default() };
+        let first = diff(&mut s, &mut t, &opts).await.expect("diff");
+        let plan = first.plan.unwrap_or_else(|| panic!("{e:?}: {:?}", first.report.notes));
+        assert_eq!(plan.parked, 2, "{e:?}");
+        assert!(first.report.notes.iter().any(|n| n.contains("2 unique swap(s)")), "{:?}", first.report.notes);
+        apply(&plan, &mut t, ApplyOptions::default()).await.unwrap_or_else(|err| panic!("{e:?}: {err}"));
+        assert!(!run(&src, &dst, false).await.report.has_differences(), "{e:?}");
+        apply(&plan.inverse(), &mut t, ApplyOptions::default())
+            .await
+            .unwrap_or_else(|err| panic!("{e:?} inverse: {err}"));
+        assert_eq!(run(&src, &dst, false).await.report.totals, first.report.totals, "{e:?}");
+    }
+}
