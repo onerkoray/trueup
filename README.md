@@ -3,29 +3,29 @@
 <!-- project-logo -->
 <img src="brand/logo.svg" alt="trueup logo" width="72">
 
-**Compare databases row by row, review the SQL that closes the gap, and undo the changes with an inverse plan.** trueup is a single Rust CLI for PostgreSQL, SQLite, MySQL and MariaDB.
+**Compare databases row by row, review the SQL that closes the gap, and undo the changes with an inverse plan.** trueup is a single Rust CLI for PostgreSQL, SQLite, MySQL, MariaDB and SQL Server, and [runs in the browser](https://trueup.korayoner.dev) for SQLite and CSV files.
 
 [![CI](https://github.com/onerkoray/trueup/actions/workflows/ci.yml/badge.svg)](https://github.com/onerkoray/trueup/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/onerkoray/trueup?include_prereleases&label=release)](https://github.com/onerkoray/trueup/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Download](https://github.com/onerkoray/trueup/releases/tag/v0.5.0) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
+[Download](https://github.com/onerkoray/trueup/releases/tag/v0.6.0) · [Try it in the browser](https://trueup.korayoner.dev) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
 
 Use trueup to validate a migration, compare staging with a reference database, or reconcile selected tables across engines. A comparison reports rows found on only one side and shows which columns changed on matching rows. It can also produce a plan that brings the **target** into line with the **source**.
 
 ## Install
 
-Download **v0.5.0**, extract the archive, and put `trueup` or `trueup.exe` on your PATH. GitHub Releases includes SHA-256 checksums and builds for Linux x64, Windows x64, and macOS Intel and Apple Silicon. [Release assets](https://github.com/onerkoray/trueup/releases/tag/v0.5.0)
+Download **v0.6.0**, extract the archive, and put `trueup` or `trueup.exe` on your PATH. GitHub Releases includes SHA-256 checksums and builds for Linux x64, Windows x64, and macOS Intel and Apple Silicon. [Release assets](https://github.com/onerkoray/trueup/releases/tag/v0.6.0)
 
 Build from the same tag with Rust 1.89 or later and a C toolchain for bundled SQLite:
 
 ```sh
-cargo install --locked --git https://github.com/onerkoray/trueup   --tag v0.5.0 trueup-cli
+cargo install --locked --git https://github.com/onerkoray/trueup   --tag v0.6.0 trueup-cli
 ```
 
 ## In the browser
 
-[`web/`](web/) is trueup compiled to WebAssembly together with SQLite: drop two SQLite databases or CSV files on the page, read the same report the CLI writes, review the SQL plan, and download the patched target. The page has no server side and its Content-Security-Policy forbids network requests, so the files never leave the machine. CSV files become one table (integer columns typed, empty cells `NULL`, the first column or `CSV key columns` as the key); a CSV file can also be compared with a table of a database. The page is published with GitHub Pages by [`pages.yml`](.github/workflows/pages.yml). To run it locally:
+**[trueup.korayoner.dev](https://trueup.korayoner.dev)** is [`web/`](web/): trueup compiled to WebAssembly together with SQLite: drop two SQLite databases or CSV files on the page, read the same report the CLI writes, review the SQL plan, and download the patched target. The page has no server side and its Content-Security-Policy forbids network requests, so the files never leave the machine. CSV files become one table (integer columns typed, empty cells `NULL`, the first column or `CSV key columns` as the key); a CSV file can also be compared with a table of a database. The page is published with GitHub Pages by [`pages.yml`](.github/workflows/pages.yml). To run it locally:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -189,7 +189,7 @@ jobs:
   data:
     runs-on: ubuntu-latest
     steps:
-      - uses: onerkoray/trueup@v0.5.0
+      - uses: onerkoray/trueup@v0.6.0
         with:
           source: ${{ secrets.REFERENCE_DB_URL }}
           target: ${{ secrets.STAGING_DB_URL }}

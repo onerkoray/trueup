@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.6.0
+
+Every roadmap item is in: SQL Server, a browser build, faster PostgreSQL
+scans and comparison, parallel tables, unique swaps and live-replica
+rechecks. Plans written by v0.5.0 still load and apply.
+
 
 - **trueup in the browser.** `trueup-wasm` compiles the engine and the
   SQLite adapter to WebAssembly (SQLite from `sqlite-wasm-rs`, no C
