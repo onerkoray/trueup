@@ -274,13 +274,17 @@ impl PgConnection {
             .collect();
         let sql =
             format!("SELECT {} FROM {}{filter} ORDER BY {}", select.join(", "), d.table(&table.name), order.join(", "));
-        let params: [&(dyn ToSql + Sync); 0] = [];
-        let rows = self.client.query_raw(&sql, params).await?;
-        let stream = rows.map_err(ConnectError::from).and_then(move |row| {
-            let decoded = decode_row(&row, &reads);
-            async move { decoded }
-        });
-        Ok(stream.boxed())
+        if std::env::var_os("TRUEUP_PG_SCAN").is_some_and(|v| v == "query") {
+            let params: [&(dyn ToSql + Sync); 0] = [];
+            let rows = self.client.query_raw(&sql, params).await?;
+            let stream = rows.map_err(ConnectError::from).and_then(move |row| {
+                let decoded = decode_row(&row, &reads);
+                async move { decoded }
+            });
+            return Ok(stream.boxed());
+        }
+        let copy = self.client.copy_out(format!("COPY ({sql}) TO STDOUT (FORMAT binary)").as_str()).await?;
+        Ok(copy_rows(copy, reads).boxed())
     }
 
     pub async fn fingerprints(
@@ -463,6 +467,146 @@ fn decode_row(row: &Row, reads: &[(Read, String)]) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+/// Rows of a `COPY … TO STDOUT (FORMAT binary)`: one message per row
+/// carries far less protocol overhead than `DataRow`s, and the columns are
+/// already in the types [`Read`] asks for.
+fn copy_rows(
+    copy: tokio_postgres::CopyOutStream,
+    reads: Vec<(Read, String)>,
+) -> impl futures_util::Stream<Item = Result<Vec<Value>>> {
+    struct State {
+        copy: std::pin::Pin<Box<tokio_postgres::CopyOutStream>>,
+        reads: Vec<(Read, String)>,
+        buf: Vec<u8>,
+        pos: usize,
+        header: bool,
+        done: bool,
+    }
+    let state = State { copy: Box::pin(copy), reads, buf: Vec::new(), pos: 0, header: false, done: false };
+    futures_util::stream::unfold(state, |mut st| async move {
+        if st.done {
+            return None;
+        }
+        loop {
+            let parsed = if st.header {
+                binary_tuple(&st.buf[st.pos..], &st.reads)
+            } else {
+                binary_header(&st.buf).map(|used| used.map(|n| (None, n)))
+            };
+            match parsed {
+                Ok(Some((row, used))) => {
+                    st.pos += used;
+                    if !st.header {
+                        st.header = true;
+                        continue;
+                    }
+                    match row {
+                        Some(row) => return Some((Ok(row), st)),
+                        None => {
+                            st.done = true;
+                            // Drain so the connection is ready for the next query.
+                            while let Some(chunk) = st.copy.next().await {
+                                if let Err(e) = chunk {
+                                    return Some((Err(e.into()), st));
+                                }
+                            }
+                            return None;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    if st.pos > 0 {
+                        st.buf.drain(..st.pos);
+                        st.pos = 0;
+                    }
+                    match st.copy.next().await {
+                        Some(Ok(chunk)) => st.buf.extend_from_slice(&chunk),
+                        Some(Err(e)) => {
+                            st.done = true;
+                            return Some((Err(e.into()), st));
+                        }
+                        None => {
+                            st.done = true;
+                            return Some((Err(copy_error("COPY output ended inside a row")), st));
+                        }
+                    }
+                }
+                Err(e) => {
+                    st.done = true;
+                    return Some((Err(e), st));
+                }
+            }
+        }
+    })
+}
+
+fn copy_error(what: &str) -> ConnectError {
+    ConnectError::Unsupported(format!("PostgreSQL binary COPY: {what}"))
+}
+
+const COPY_SIGNATURE: &[u8] = b"PGCOPY\n\xff\r\n\0";
+
+/// Bytes of the header once complete.
+fn binary_header(b: &[u8]) -> Result<Option<usize>> {
+    if b.len() < 19 {
+        return Ok(None);
+    }
+    if &b[..11] != COPY_SIGNATURE {
+        return Err(copy_error("bad signature"));
+    }
+    let ext = i32::from_be_bytes([b[15], b[16], b[17], b[18]]);
+    let total = 19 + usize::try_from(ext).map_err(|_| copy_error("bad header extension"))?;
+    Ok((b.len() >= total).then_some(total))
+}
+
+/// One tuple (`Some(row)`) or the trailer (`None`), with the bytes it took;
+/// `Ok(None)` when `b` does not hold all of it yet.
+fn binary_tuple(b: &[u8], reads: &[(Read, String)]) -> Result<Option<(Option<Vec<Value>>, usize)>> {
+    let Some(head) = b.get(..2) else { return Ok(None) };
+    let fields = i16::from_be_bytes([head[0], head[1]]);
+    if fields == -1 {
+        return Ok(Some((None, 2)));
+    }
+    if usize::try_from(fields).ok() != Some(reads.len()) {
+        return Err(copy_error("unexpected column count"));
+    }
+    let mut pos = 2;
+    let mut row = Vec::with_capacity(reads.len());
+    for (read, type_name) in reads {
+        let Some(len) = b.get(pos..pos + 4) else { return Ok(None) };
+        let len = i32::from_be_bytes([len[0], len[1], len[2], len[3]]);
+        pos += 4;
+        if len < 0 {
+            row.push(Value::Null);
+            continue;
+        }
+        let len = len as usize;
+        let Some(field) = b.get(pos..pos + len) else { return Ok(None) };
+        pos += len;
+        row.push(decode_binary(field, *read, type_name)?);
+    }
+    Ok(Some((Some(row), pos)))
+}
+
+fn decode_binary(f: &[u8], read: Read, type_name: &str) -> Result<Value> {
+    fn fixed<const N: usize>(f: &[u8]) -> Result<[u8; N]> {
+        f.try_into().map_err(|_| copy_error("bad field width"))
+    }
+    let text = |f: &[u8]| String::from_utf8(f.to_vec()).map_err(|_| copy_error("text is not UTF-8"));
+    Ok(match read {
+        Read::Bool => Value::Bool(fixed::<1>(f)?[0] != 0),
+        Read::Int2 => Value::Int(i16::from_be_bytes(fixed(f)?).into()),
+        Read::Int4 => Value::Int(i32::from_be_bytes(fixed(f)?).into()),
+        Read::Int8 => Value::Int(i64::from_be_bytes(fixed(f)?).into()),
+        Read::Float4 => Value::Float(f32::from_be_bytes(fixed(f)?).into()),
+        Read::Float8 => Value::Float(f64::from_be_bytes(fixed(f)?)),
+        Read::Text => Value::Text(text(f)?),
+        Read::Bytes => Value::Bytes(f.to_vec()),
+        Read::Uuid => Value::Uuid(fixed(f)?),
+        Read::AsText(logical) => from_text(text(f)?, logical, type_name),
+    })
+}
+
 /// Parses PostgreSQL text output for `logical`; anything unparseable
 /// (`infinity`, `NaN` numerics, BC dates) is kept losslessly as `Other`.
 fn from_text(s: String, logical: LogicalType, type_name: &str) -> Value {
@@ -498,4 +642,71 @@ fn hex_decode(h: &str) -> Option<Vec<u8>> {
         return None;
     }
     (0..h.len()).step_by(2).map(|i| u8::from_str_radix(h.get(i..i + 2)?, 16).ok()).collect()
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    fn field(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
+        match bytes {
+            Some(b) => {
+                out.extend_from_slice(&i32::try_from(b.len()).expect("len").to_be_bytes());
+                out.extend_from_slice(b);
+            }
+            None => out.extend_from_slice(&(-1i32).to_be_bytes()),
+        }
+    }
+
+    /// Header, two tuples and the trailer, parsed from every possible
+    /// prefix: a split anywhere asks for more bytes instead of failing.
+    #[test]
+    fn binary_copy_parses_across_any_split() {
+        let reads = vec![
+            (Read::Int8, "bigint".to_owned()),
+            (Read::Text, "text".to_owned()),
+            (Read::Bool, "boolean".to_owned()),
+        ];
+        let mut b = COPY_SIGNATURE.to_vec();
+        b.extend_from_slice(&0i32.to_be_bytes());
+        b.extend_from_slice(&3i32.to_be_bytes());
+        b.extend_from_slice(b"ext");
+        let header = b.len();
+        for (id, text, flag) in [(7i64, Some("şık"), Some(1u8)), (-1, None, None)] {
+            b.extend_from_slice(&3i16.to_be_bytes());
+            field(&mut b, Some(&id.to_be_bytes()));
+            field(&mut b, text.map(str::as_bytes));
+            field(&mut b, flag.as_ref().map(std::slice::from_ref));
+        }
+        b.extend_from_slice(&(-1i16).to_be_bytes());
+
+        assert_eq!(binary_header(&b).expect("header"), Some(header));
+        for cut in 0..header {
+            assert_eq!(binary_header(&b[..cut]).expect("partial"), None);
+        }
+        let mut pos = header;
+        let mut rows = Vec::new();
+        loop {
+            let (row, used) = binary_tuple(&b[pos..], &reads).expect("tuple").expect("complete");
+            for cut in pos..pos + used {
+                assert_eq!(binary_tuple(&b[pos..cut], &reads).expect("partial"), None, "cut at {cut}");
+            }
+            pos += used;
+            match row {
+                Some(r) => rows.push(r),
+                None => break,
+            }
+        }
+        assert_eq!(pos, b.len());
+        assert_eq!(
+            rows,
+            vec![
+                vec![Value::Int(7), Value::Text("şık".into()), Value::Bool(true)],
+                vec![Value::Int(-1), Value::Null, Value::Null],
+            ]
+        );
+        let mut bad = b.clone();
+        bad[0] = b'X';
+        assert!(binary_header(&bad).is_err());
+    }
 }

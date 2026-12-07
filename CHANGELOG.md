@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **PostgreSQL scans use binary `COPY`.** Rows stream as
+  `COPY (SELECT …) TO STDOUT (FORMAT binary)` in the same snapshot, decoded
+  straight from the wire format. Reports are identical; on 6 million
+  narrow rows streamed from a local server, client CPU fell by about 9 %
+  and wall time by 6–8 % (the comparison itself now dominates).
+  `TRUEUP_PG_SCAN=query` restores the old path.
+
 - **Unique swaps can be planned.** Rows that exchange or rotate unique
   values used to make the plan impossible. With `--park-unique-swaps`, one
   row of each cycle is parked on a temporary value first: `NULL` where the
