@@ -15,7 +15,7 @@ use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, FromSql}
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 use trueup_core::{Catalog, Column, Decimal, ForeignKey, LogicalType, Profile, Table, TableName, Value};
-use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, boundary_query, count_query};
+use trueup_sql::fingerprint::{FpColumn, KeyColumn, KeyRange, boundary_query, count_query, segment_query};
 use trueup_sql::{Dialect, SQLSERVER_BINARY, Statement};
 
 use crate::{BucketRow, ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, range_filter, redact};
@@ -26,6 +26,8 @@ pub struct SqlServerConnection {
     client: Client<Compat<TcpStream>>,
     pub(crate) display: String,
     in_snapshot: bool,
+    /// SQL Server 2019+: UTF-8 collations, needed for in-database fingerprints.
+    utf8: bool,
 }
 
 impl std::fmt::Debug for SqlServerConnection {
@@ -66,6 +68,9 @@ fn config(url: &str, display: &str) -> Result<Config> {
     config.application_name("trueup");
     config.authentication(AuthMethod::sql_server(decode_component(user), decode_component(password)));
     config.encryption(EncryptionLevel::Required);
+    // Scans of large tables and in-database fingerprints run as long as
+    // they need; tiberius would otherwise drop the connection after 30 s.
+    config.command_timeout(None);
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         match pair.split_once('=').unwrap_or((pair, "")) {
             ("encrypt", "false") => config.encryption(EncryptionLevel::NotSupported),
@@ -115,7 +120,14 @@ impl SqlServerConnection {
         for statement in trueup_sql::SQLSERVER_SESSION {
             client.simple_query(*statement).await?.into_results().await?;
         }
-        Ok(Self { client, display, in_snapshot: false })
+        let version = client
+            .simple_query("SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int)")
+            .await?
+            .into_row()
+            .await?
+            .and_then(|row| row.get::<i32, _>(0))
+            .unwrap_or(0);
+        Ok(Self { client, display, in_snapshot: false, utf8: version >= 15 })
     }
 
     async fn rows(&mut self, sql: &str) -> Result<Vec<tiberius::Row>> {
@@ -309,17 +321,37 @@ impl SqlServerConnection {
         })))
     }
 
-    #[allow(clippy::unused_async)]
     pub async fn fingerprints(
         &mut self,
-        _table: &Table,
-        _columns: &[FpColumn<'_>],
-        _keys: &[KeyColumn<'_>],
-        _range: &KeyRange,
-        _bounds: &[Vec<Value>],
-        _profile: &Profile,
+        table: &Table,
+        columns: &[FpColumn<'_>],
+        keys: &[KeyColumn<'_>],
+        range: &KeyRange,
+        bounds: &[Vec<Value>],
+        profile: &Profile,
     ) -> Result<Option<Vec<BucketRow>>> {
-        Ok(None)
+        if !self.in_snapshot {
+            return Err(ConnectError::Unsupported("SQL Server fingerprints require a snapshot".into()));
+        }
+        if !self.utf8 {
+            return Ok(None);
+        }
+        let Some(sql) = segment_query(DIALECT, &DIALECT.table(&table.name), columns, keys, range, bounds, profile)
+        else {
+            return Ok(None);
+        };
+        let text = |row: &tiberius::Row, i: usize| row.get::<&str, _>(i).map(str::to_owned);
+        self.rows(&sql)
+            .await?
+            .iter()
+            .map(|row| {
+                let (Some(bucket), Some(count)) = (text(row, 0), text(row, 1)) else {
+                    return Err(ConnectError::Unsupported("SQL Server fingerprint row incomplete".into()));
+                };
+                Ok((bucket, count, text(row, 2), text(row, 3)))
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(Some)
     }
 
     pub async fn count(&mut self, table: &Table, keys: &[KeyColumn<'_>], range: &KeyRange) -> Result<String> {

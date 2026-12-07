@@ -207,3 +207,36 @@ async fn sqlite_and_sqlserver_agree_on_unicode_key_order_and_sync_both_ways() {
     apply(&back.plan.expect("plan"), &mut lite_target, ApplyOptions::default()).await.expect("apply to SQLite");
     assert!(!run(&mssql, &sqlite, &DiffOptions::default()).await.report.has_differences());
 }
+
+#[tokio::test]
+async fn sqlserver_bisect_on_request_matches_streaming() {
+    let Some(server) = server() else {
+        return eprintln!("TRUEUP_TEST_MSSQL not set; skipping");
+    };
+    let fill = "CREATE TABLE w (id int PRIMARY KEY, name nvarchar(40), amount decimal(12,2), at datetimeoffset, g uniqueidentifier);
+        WITH n AS (SELECT TOP (6000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS x FROM sys.all_objects a CROSS JOIN sys.all_objects b)
+        INSERT INTO w SELECT x, CONCAT(N'row-', x, N'-ğ🙂'), x / 7.0, DATEADD(second, x, CAST('1969-12-31T23:00:00+05:30' AS datetimeoffset)),
+          CAST(HASHBYTES('MD5', CAST(x AS varchar(20))) AS uniqueidentifier) FROM n;";
+    let src = database(&server, true, fill).await;
+    let dst = database(
+        &server,
+        true,
+        &format!("{fill} UPDATE w SET name = N'X' WHERE id IN (17, 4000); DELETE FROM w WHERE id = 5999;"),
+    )
+    .await;
+    let stream =
+        run(&src, &dst, &DiffOptions { strategy: trueup_engine::Strategy::Stream, ..DiffOptions::default() }).await;
+    let auto = run(&src, &dst, &DiffOptions::default()).await;
+    assert_eq!(auto.report.tables[0].strategy, "stream", "auto streams SQL Server");
+    let bisect = run(
+        &src,
+        &dst,
+        &DiffOptions { strategy: trueup_engine::Strategy::Bisect, segment_rows: 200, ..DiffOptions::default() },
+    )
+    .await;
+    let t = &bisect.report.tables[0];
+    assert_eq!(t.strategy, "bisect", "{:?}", t.strategy_note);
+    assert!(t.rows_streamed < 2000, "bisect streamed {} rows", t.rows_streamed);
+    assert_eq!(bisect.report.totals, stream.report.totals);
+    assert_eq!((t.changed, t.only_in_source), (2, 1));
+}

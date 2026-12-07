@@ -8,10 +8,11 @@
 //!    every segment between the boundaries the source proposes, and
 //! 3. change when a single value changes by one microsecond.
 //!
-//! SQLite always runs. PostgreSQL, MySQL and MariaDB join when
-//! TRUEUP_TEST_PG / TRUEUP_TEST_MYSQL / TRUEUP_TEST_MARIADB name admin URLs.
+//! SQLite always runs. PostgreSQL, MySQL, MariaDB and SQL Server join when
+//! TRUEUP_TEST_PG / TRUEUP_TEST_MYSQL / TRUEUP_TEST_MARIADB / TRUEUP_TEST_MSSQL
+//! name admin URLs.
 
-#![cfg(all(feature = "postgres", feature = "mysql", feature = "sqlite"))]
+#![cfg(all(feature = "postgres", feature = "mysql", feature = "sqlite", feature = "sqlserver"))]
 
 use std::fmt::Write as _;
 
@@ -32,6 +33,7 @@ enum Engine {
     Mysql,
     Mariadb,
     Sqlite,
+    SqlServer,
 }
 
 struct Row {
@@ -145,6 +147,10 @@ fn ddl(e: Engine) -> &'static str {
             "CREATE TABLE conf (id INTEGER PRIMARY KEY, txt TEXT, dec DECIMAL(18,4), flag BOOLEAN, d DATE,
              ts DATETIME, tstz TIMESTAMPTZ, t TIME, b BLOB, u UUID)"
         }
+        Engine::SqlServer => {
+            "CREATE TABLE conf (id int PRIMARY KEY, txt nvarchar(64), dec decimal(18,4), flag bit, d date,
+             ts datetime2(6), tstz datetimeoffset(6), t time(6), b varbinary(16), u uniqueidentifier)"
+        }
     }
 }
 
@@ -153,16 +159,24 @@ fn lit_text(e: Engine, s: &Option<String>, cast: &str) -> String {
         None => "NULL".into(),
         Some(s) => {
             let q = format!("'{}'", s.replace('\'', "''"));
+            if e == Engine::SqlServer && cast == "text" {
+                return format!("N{q}");
+            }
             if e == Engine::Postgres && !cast.is_empty() { format!("{q}::{cast}") } else { q }
         }
     }
 }
 
 fn insert(e: Engine, rows: &[Row]) -> Vec<String> {
+    // SQL Server takes at most 1000 rows per VALUES list.
     rows.chunks(500)
         .map(|chunk| {
             let mut sql = String::from("INSERT INTO conf (id, txt, ");
-            sql.push_str(if e == Engine::Postgres || e == Engine::Sqlite { "dec" } else { "`dec`" });
+            sql.push_str(match e {
+                Engine::Postgres | Engine::Sqlite => "dec",
+                Engine::SqlServer => "[dec]",
+                Engine::Mysql | Engine::Mariadb => "`dec`",
+            });
             sql.push_str(", flag, d, ts, tstz, t, b, u) VALUES ");
             for (i, r) in chunk.iter().enumerate() {
                 if i > 0 {
@@ -176,10 +190,12 @@ fn insert(e: Engine, rows: &[Row]) -> Vec<String> {
                 let b = match (&r.b, e) {
                     (None, _) => "NULL".to_owned(),
                     (Some(b), Engine::Postgres) => format!("'\\x{}'::bytea", hex::encode(b)),
+                    (Some(b), Engine::SqlServer) => format!("0x{}", hex::encode(b)),
                     (Some(b), _) => format!("X'{}'", hex::encode(b)),
                 };
                 let tstz = match (&r.tstz, e) {
                     (Some(t), Engine::Postgres) => format!("'{t}+00'::timestamptz"),
+                    (Some(t), Engine::SqlServer) => format!("'{}+00:00'", t.replacen(' ', "T", 1)),
                     _ => lit_text(e, &r.tstz, ""),
                 };
                 let dec = match (&r.dec, e) {
@@ -234,6 +250,24 @@ async fn setup(e: Engine, dir: &tempfile::TempDir) -> Option<String> {
             }
             Some(url)
         }
+        Engine::SqlServer => {
+            let base = std::env::var("TRUEUP_TEST_MSSQL").ok().filter(|s| !s.is_empty())?;
+            let name = format!("trueup_conf_{pid}");
+            mssql(
+                &base,
+                "master",
+                &format!(
+                    "IF DB_ID('{name}') IS NOT NULL DROP DATABASE [{name}]; CREATE DATABASE [{name}]; \
+                 ALTER DATABASE [{name}] SET ALLOW_SNAPSHOT_ISOLATION ON"
+                ),
+            )
+            .await;
+            mssql(&base, &name, ddl(e)).await;
+            for s in insert(e, &rows) {
+                mssql(&base, &name, &s).await;
+            }
+            Some(format!("{base}/{name}?encrypt=false"))
+        }
         Engine::Mysql | Engine::Mariadb => {
             let key = if e == Engine::Mysql { "TRUEUP_TEST_MYSQL" } else { "TRUEUP_TEST_MARIADB" };
             let base = std::env::var(key).ok().filter(|s| !s.is_empty())?;
@@ -252,6 +286,24 @@ async fn setup(e: Engine, dir: &tempfile::TempDir) -> Option<String> {
             Some(format!("{base}/{name}"))
         }
     }
+}
+
+/// Runs SQL on the TRUEUP_TEST_MSSQL server (`sqlserver://user:pass@host:port`).
+async fn mssql(base: &str, database: &str, sql: &str) {
+    use tokio_util::compat::TokioAsyncWriteCompatExt;
+    let rest = base.strip_prefix("sqlserver://").expect("sqlserver:// URL");
+    let (user_pass, host_port) = rest.rsplit_once('@').expect("user@host");
+    let (user, pass) = user_pass.split_once(':').expect("user:password");
+    let (host, port) = host_port.split_once(':').unwrap_or((host_port, "1433"));
+    let mut config = tiberius::Config::new();
+    config.host(host);
+    config.port(port.parse().expect("port"));
+    config.database(database);
+    config.authentication(tiberius::AuthMethod::sql_server(user, pass));
+    config.encryption(tiberius::EncryptionLevel::NotSupported);
+    let tcp = tokio::net::TcpStream::connect(config.get_addr()).await.expect("connect");
+    let mut client = tiberius::Client::connect(config, tcp.compat_write()).await.expect("login");
+    client.simple_query(sql).await.expect("SQL").into_results().await.expect("results");
 }
 
 async fn table(c: &mut Connection) -> Table {
@@ -363,7 +415,7 @@ async fn check_pair(a: (Engine, &str), b: (Engine, &str), profile: &Profile) {
 
 async fn engines(dir: &tempfile::TempDir) -> Vec<(Engine, String)> {
     let mut out = Vec::new();
-    for e in [Engine::Sqlite, Engine::Postgres, Engine::Mysql, Engine::Mariadb] {
+    for e in [Engine::Sqlite, Engine::Postgres, Engine::Mysql, Engine::Mariadb, Engine::SqlServer] {
         if let Some(url) = setup(e, dir).await {
             out.push((e, url));
         }

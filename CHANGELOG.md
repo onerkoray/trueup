@@ -12,8 +12,11 @@
   because SQL Server's `=` ignores trailing spaces and the column
   collation's case rules. TLS verifies the certificate (`ca=` for a
   private CA, `encrypt=false` for none). Tested against SQL Server 2022 in
-  CI, including SQLite ↔ SQL Server sync both ways. `bisect` streams SQL
-  Server tables for now.
+  CI, including SQLite ↔ SQL Server sync both ways. On SQL Server 2019+
+  segment fingerprints run in the database (`HASHBYTES` over the row's
+  UTF-8 text) and join the cross-engine conformance suite; because they
+  cost more per row than streaming, `auto` streams SQL Server tables and
+  `--strategy bisect` opts in.
 
 - **Faster row comparison.** Identical raw values are prepared once
   instead of twice, integers no longer take four allocations on their way
