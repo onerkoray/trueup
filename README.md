@@ -98,6 +98,38 @@ statistically clear (z ≥ 3), so a slice that is simply large is not blamed.
 The whole-table counts are one `GROUP BY` per candidate column, run inside
 each database; `--no-attribution` skips them.
 
+## Verify a masked copy
+
+A masked or anonymised copy of production should differ from it in the
+masked columns, in every row, and nowhere else. trueup checks exactly that:
+
+```sh
+trueup diff "$PROD_URL" "$MASKED_URL" \
+  --expect-changed-columns users.email,users.phone,'*.ssn' --min-changed-share 0.99
+```
+
+```text
+expectation BROKEN: only users.email, users.phone, *.ssn may change
+  · public.users.email: 99 812 of 100 000 row(s) changed (99.8 %)
+  · public.users.phone: 61 077 of 100 000 row(s) changed (61.1 %)
+  ✗ public.users.plan changed in 3 row(s) but is not expected to change
+  ✗ public.users.phone changed in 61.1 % of rows, below 99.0 %: real values may remain
+```
+
+The run passes (exit 0) only if every difference is a change in an expected
+column. Rows added or removed, a change in any other column, a table that
+could not be compared, and an expected column that changed in no row (the
+masking did not run) all fail it. The share of rows each masked column
+changed in is reported; values that are `NULL` on both sides count as
+unchanged, so set `--min-changed-share` to what your data allows. `table.*`
+allows a whole table to change without demanding it.
+
+## Reports
+
+`--format text` (default), `json`, `markdown` (pull-request comments) or
+`html`: one self-contained page with no scripts or external assets, safe to
+attach to a ticket. `--report-json` writes the JSON alongside any format.
+
 ## GitHub Action
 
 Check a migration, a replica or a seeded staging database on every pull

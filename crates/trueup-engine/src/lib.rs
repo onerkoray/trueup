@@ -4,6 +4,8 @@
 //! compares, reports, and builds the synchronisation plan.
 
 pub mod attribution;
+pub mod expect;
+mod html;
 pub mod report;
 
 use std::cmp::Ordering;
@@ -139,6 +141,7 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
         totals: Default::default(),
         elapsed_ms: 0,
         notes: vec![],
+        expectation: None,
     };
 
     let selected: Vec<&Table> = if opts.tables.is_empty() {

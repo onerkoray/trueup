@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Verify masked copies.** `--expect-changed-columns users.email,*.ssn`
+  passes only if every difference is a change in those columns: rows added
+  or removed, any other changed column, a table not compared, or an expected
+  column that changed in no row fail the run. The share of rows each masked
+  column changed in is reported; `--min-changed-share` fails below it. The
+  result is in every report format, as `expectation` in JSON.
+- **HTML report.** `--format html` writes one self-contained page (no
+  scripts, no external assets, a restrictive Content-Security-Policy) with
+  totals, tables, concentrations, example rows and the expectation.
+
 ## v0.5.0
 
 - **Row-level plan ordering.** Every insert, update and delete is ordered by
