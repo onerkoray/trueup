@@ -1,0 +1,39 @@
+[package]
+name = "trueup-wasm"
+description = "trueup in the browser: diff and plan two SQLite or CSV files without uploading them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+trueup-core.workspace = true
+trueup-plan.workspace = true
+trueup-sql.workspace = true
+trueup-connect = { workspace = true, features = ["sqlite"] }
+trueup-engine = { workspace = true, features = ["sqlite"] }
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+csv = "1"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+# SQLite for wasm32-unknown-unknown (what rusqlite uses there), with its
+# host functions (entropy, clock, sleep) provided through wasm-bindgen.
+sqlite-wasm-rs = { version = "0.6", default-features = false, features = ["wasm-bindgen"] }
+chrono = { workspace = true, features = ["clock", "wasmbind"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+[lints]
+workspace = true

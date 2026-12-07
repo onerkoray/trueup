@@ -145,11 +145,28 @@ impl Connection {
         if url.starts_with("sqlserver://") || url.starts_with("mssql://") {
             return Ok(Connection::SqlServer(Box::new(sqlserver::SqlServerConnection::open(url).await?)));
         }
-        #[cfg(feature = "sqlite")]
+        #[cfg(all(feature = "sqlite", not(target_family = "wasm")))]
         if let Some(path) = sqlite::path_from_url(url) {
             return Ok(Connection::Sqlite(sqlite::SqliteConnection::open(&path, url).await?));
         }
         Err(ConnectError::Url(redact(url)))
+    }
+
+    /// An in-memory SQLite database holding a copy of a SQLite file's bytes
+    /// (how the browser build opens dropped files).
+    #[cfg(feature = "sqlite")]
+    pub fn sqlite_from_bytes(bytes: &[u8], label: &str) -> Result<Self> {
+        Ok(Connection::Sqlite(sqlite::SqliteConnection::from_bytes(bytes, label)?))
+    }
+
+    /// A SQLite connection's database as file bytes (after an apply).
+    pub fn sqlite_bytes(&self) -> Result<Vec<u8>> {
+        match self {
+            #[cfg(feature = "sqlite")]
+            Connection::Sqlite(c) => c.to_bytes(),
+            #[allow(unreachable_patterns)]
+            _ => Err(ConnectError::Unsupported("only SQLite databases can be exported as a file".into())),
+        }
     }
 
     pub fn engine(&self) -> &'static str {
@@ -196,6 +213,7 @@ impl Connection {
     /// schemas searched. By default PostgreSQL searches all non-system
     /// schemas and MySQL/MariaDB searches the database specified in the URL.
     pub async fn catalog(&mut self, schemas: &[String]) -> Result<Catalog> {
+        let _ = schemas; // unused when only SQLite is compiled in
         match self {
             #[cfg(feature = "mysql")]
             Connection::Mysql(c) => c.catalog(schemas).await,
@@ -263,6 +281,7 @@ impl Connection {
     /// return none: parallel work there would compare different points in
     /// time.
     pub async fn workers(&mut self, n: usize) -> Result<Vec<Connection>> {
+        let _ = n; // unused without PostgreSQL
         match self {
             #[cfg(feature = "postgres")]
             Connection::Postgres(c) => {

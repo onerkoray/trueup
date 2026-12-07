@@ -43,10 +43,14 @@ crates/
                   explicit casts, guarded DML statements.
   trueup-connect  engine adapters: catalog introspection, snapshot-consistent
                   sorted scans, transactional plan execution.
-                  Features: `postgres`, `sqlite` (more to come).
+                  Features: `postgres`, `mysql`, `sqlserver`, `sqlite`.
   trueup-engine   orchestration: table matching, column type unification,
                   async merge-join diff, report building, plan building, apply.
   trueup-cli      the `trueup` binary.
+  trueup-wasm     the browser build: the engine with the SQLite adapter on
+                  wasm32-unknown-unknown (SQLite from `sqlite-wasm-rs`),
+                  dropped files opened as in-memory databases, CSV loaded
+                  into one table. `web/` is its page.
 ```
 
 Dependency direction is strictly downward:

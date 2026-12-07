@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 chrono = { workspace = true, features = ["clock"] }
+web-time = "1"
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -41,3 +42,6 @@ sqlserver = ["trueup-connect/sqlserver"]
 
 [lints]
 workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }
