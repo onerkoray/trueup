@@ -29,7 +29,7 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 - [x] `bisect` strategy: in-database segment fingerprints per dialect, gated by
   the conformance suite
 - [x] Parallel segment workers sharing one exported snapshot (PostgreSQL)
-- Parallel tables
+- [x] Parallel tables: whole tables spread over the same snapshot-sharing connection pairs
 - PostgreSQL `COPY … (FORMAT binary)` scan path
 - [x] `--recheck` for live replicas: differing rows read again after a delay
 

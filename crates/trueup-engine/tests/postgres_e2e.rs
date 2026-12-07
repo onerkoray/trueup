@@ -124,3 +124,53 @@ async fn postgres_to_sqlite_and_back() {
     let check = run(&lite, &empty, Profile::cross_engine(), false).await;
     assert!(!check.report.has_differences(), "{}", check.report.to_text());
 }
+
+/// Tables spread over several connection pairs must give exactly the result
+/// of one pair, for both strategies, with the plan in table order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parallel_tables_match_sequential() {
+    let Some(base) = base() else {
+        return eprintln!("TRUEUP_TEST_PG not set; skipping");
+    };
+    let mut setup = String::new();
+    for i in 1..=5 {
+        setup.push_str(&format!(
+            "CREATE TABLE p{i} (id int PRIMARY KEY, v int NOT NULL, g text NOT NULL);
+             INSERT INTO p{i} SELECT n, n * {i}, 'g' || (n % 7) FROM generate_series(1, 3000) n;"
+        ));
+    }
+    let drift = "UPDATE p1 SET v = v + 1 WHERE id % 100 = 0; DELETE FROM p3 WHERE id BETWEEN 10 AND 14;
+                 INSERT INTO p4 VALUES (9999, 0, 'new'); UPDATE p5 SET g = 'zz' WHERE id % 500 = 1;";
+    let src = create_db(&base, "trueup_par_src", &[&setup]).await;
+    let dst = create_db(&base, "trueup_par_dst", &[&setup, drift]).await;
+
+    for strategy in [trueup_engine::Strategy::Stream, trueup_engine::Strategy::Auto] {
+        let mut outcomes = Vec::new();
+        for jobs in [1, 3] {
+            let mut s = Connection::open(&src).await.expect("source");
+            let mut t = Connection::open(&dst).await.expect("target");
+            let opts = DiffOptions { plan: true, strategy, jobs, ..DiffOptions::default() };
+            outcomes.push(diff(&mut s, &mut t, &opts).await.expect("diff"));
+        }
+        let (one, many) = (&outcomes[0], &outcomes[1]);
+        let counts = |o: &DiffOutcome| {
+            o.report
+                .tables
+                .iter()
+                .map(|t| {
+                    (t.table.clone(), t.equal, t.changed, t.only_in_source, t.only_in_target, t.column_changes.clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(counts(one), counts(many), "{strategy:?}");
+        let (pa, pb) = (one.plan.as_ref().expect("plan"), many.plan.as_ref().expect("plan"));
+        assert_eq!(pa.tables, pb.tables, "{strategy:?}");
+        assert_eq!(pa.steps, pb.steps, "{strategy:?}");
+        assert!(many.report.notes.iter().any(|n| n.contains("compared in parallel")), "{:?}", many.report.notes);
+        assert!(!one.report.notes.iter().any(|n| n.contains("compared in parallel")));
+        let p1 = table(many, "public.p1");
+        assert_eq!((p1.changed, p1.column_changes.clone()), (30, vec![("v".to_owned(), 30)]));
+        assert_eq!(table(many, "public.p3").only_in_source, 5);
+        assert_eq!(table(many, "public.p4").only_in_target, 1);
+    }
+}
