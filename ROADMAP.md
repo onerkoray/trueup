@@ -37,7 +37,7 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 
 - [x] GitHub Action: diff on pull request, Markdown summary as a sticky comment
 - [x] Segment attribution: which slices (`country = 'DE'`) concentrate changes
-- HTML report
+- [x] HTML report: one self-contained page, no scripts
 - [x] Row-level ordering: multi-table foreign-key cycles without a row-level cycle apply in one pass
 - [x] Unique constraints: release before claim; swaps detected and refused with the rows named
 - Unique swaps via a temporary value (opt-in)
@@ -49,5 +49,5 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 
 ## Integrations
 
-- CloakDB: verify that a masked copy differs from production only in the
-  masked columns (`--expect-changed-columns`)
+- [x] Masked copies: verify that a copy differs from production only in the
+  masked columns, in every row (`--expect-changed-columns`, `--min-changed-share`)

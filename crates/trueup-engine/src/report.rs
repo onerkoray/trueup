@@ -135,6 +135,9 @@ pub struct Report {
     /// `trueup <version>` that produced the report.
     #[serde(default)]
     pub generator: String,
+    /// The result of `--expect-changed-columns`, when given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expectation: Option<crate::expect::Outcome>,
 }
 
 /// Escapes untrusted text (names, URLs, data) for GitHub Markdown: no
@@ -175,6 +178,20 @@ fn key_text(key: &[Value]) -> String {
 impl Report {
     pub fn has_differences(&self) -> bool {
         self.tables.iter().any(TableReport::differs)
+    }
+
+    /// Whether the run passes: no differences, or, with an expectation,
+    /// exactly the expected ones.
+    pub fn passes(&self) -> bool {
+        match &self.expectation {
+            Some(outcome) => outcome.holds,
+            None => !self.has_differences(),
+        }
+    }
+
+    /// Checks `expectation` against the compared tables and keeps the result.
+    pub fn apply_expectation(&mut self, expectation: &crate::expect::Expectation) {
+        self.expectation = Some(expectation.check(&self.tables));
     }
 
     pub(crate) fn finish(&mut self) {
@@ -273,6 +290,22 @@ impl Report {
             tt.changed,
             self.elapsed_ms
         );
+        if let Some(o) = &self.expectation {
+            let verdict = if o.holds { "holds" } else { "BROKEN" };
+            let rules: Vec<String> = o.expectation.changed_columns.iter().map(ToString::to_string).collect();
+            let _ = writeln!(s, "\nexpectation {verdict}: only {} may change", rules.join(", "));
+            for c in &o.coverage {
+                let share = c.share.map_or("n/a".to_owned(), |x| format!("{:.1} %", x * 100.0));
+                let _ =
+                    writeln!(s, "  · {}.{}: {} of {} row(s) changed ({share})", c.table, c.column, c.changed, c.rows);
+            }
+            for v in &o.violations {
+                let _ = writeln!(s, "  ✗ {v}");
+            }
+            for r in &o.unmatched_rules {
+                let _ = writeln!(s, "  ? {r} matched no compared column");
+            }
+        }
         for n in &self.notes {
             let _ = writeln!(s, "note: {n}");
         }
@@ -286,7 +319,12 @@ impl Report {
     pub fn to_markdown(&self) -> String {
         let mut s = String::new();
         let t = &self.totals;
-        let verdict = if self.has_differences() { "❌ differences" } else { "✅ identical" };
+        let verdict = match &self.expectation {
+            Some(o) if o.holds => "✅ only the expected columns differ",
+            Some(_) => "❌ expectation broken",
+            None if self.has_differences() => "❌ differences",
+            None => "✅ identical",
+        };
         let _ = writeln!(s, "### trueup: {verdict}\n");
         let _ = writeln!(
             s,
@@ -388,6 +426,29 @@ impl Report {
                 let _ = writeln!(s, "- only in target {}", code(&key_text(k), 80));
             }
             let _ = writeln!(s, "\n</details>");
+        }
+        if let Some(o) = &self.expectation {
+            let rules: Vec<String> = o.expectation.changed_columns.iter().map(|r| code(&r.to_string(), 80)).collect();
+            let _ = writeln!(s, "\n**Expectation:** only {} may change.\n", rules.join(", "));
+            if !o.coverage.is_empty() {
+                let _ = writeln!(s, "| expected column | rows changed | of rows | share |\n|---|---:|---:|---:|");
+                for c in &o.coverage {
+                    let share = c.share.map_or("n/a".to_owned(), |x| format!("{:.1} %", x * 100.0));
+                    let _ = writeln!(
+                        s,
+                        "| {} | {} | {} | {share} |",
+                        code(&format!("{}.{}", c.table, c.column), 100),
+                        c.changed,
+                        c.rows
+                    );
+                }
+            }
+            for v in &o.violations {
+                let _ = writeln!(s, "- ❌ {}", md_escape(&v.to_string()));
+            }
+            for r in &o.unmatched_rules {
+                let _ = writeln!(s, "- ⚠️ {} matched no compared column", code(r, 80));
+            }
         }
         for n in &self.notes {
             let _ = writeln!(s, "\n> {}", md_escape(n));

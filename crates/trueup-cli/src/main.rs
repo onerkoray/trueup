@@ -104,6 +104,17 @@ struct DiffArgs {
     /// Also write the JSON report here (any --format).
     #[arg(long)]
     report_json: Option<PathBuf>,
+    /// Pass only if the differences are exactly changes in these columns,
+    /// in every row: `users.email,users.phone,*.ssn` (repeatable). For
+    /// verifying masked or anonymised copies. Rows added or removed, any
+    /// other changed column, or an expected column that changed in no row
+    /// fail the run.
+    #[arg(long = "expect-changed-columns", value_name = "TABLE.COLUMN,...")]
+    expect_changed_columns: Vec<String>,
+    /// With --expect-changed-columns: also fail when an expected column
+    /// changed in less than this share of rows (0-1), e.g. 0.99.
+    #[arg(long, requires = "expect_changed_columns")]
+    min_changed_share: Option<f64>,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -118,6 +129,8 @@ enum Format {
     Text,
     Json,
     Markdown,
+    /// A self-contained page: no scripts, no external assets.
+    Html,
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -265,6 +278,14 @@ fn parse_keys(specs: &[String]) -> Result<HashMap<TableName, Vec<String>>> {
 }
 
 async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
+    let expectation = if args.expect_changed_columns.is_empty() {
+        None
+    } else {
+        Some(
+            trueup_engine::expect::Expectation::parse(&args.expect_changed_columns, args.min_changed_share)
+                .map_err(|e| anyhow::anyhow!("--expect-changed-columns: {e}"))?,
+        )
+    };
     let opts = DiffOptions {
         profile: profile_from(&args)?,
         tables: args.tables.iter().map(|t| TableName::parse(t)).collect(),
@@ -285,11 +306,15 @@ async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
     };
     let mut source = Connection::open(&args.source).await.context("opening source")?;
     let mut target = Connection::open(&args.target).await.context("opening target")?;
-    let outcome = diff(&mut source, &mut target, &opts).await?;
+    let mut outcome = diff(&mut source, &mut target, &opts).await?;
+    if let Some(e) = &expectation {
+        outcome.report.apply_expectation(e);
+    }
     let rendered = match args.format {
         Format::Text => outcome.report.to_text(),
         Format::Json => outcome.report.to_json() + "\n",
         Format::Markdown => outcome.report.to_markdown(),
+        Format::Html => outcome.report.to_html(),
     };
     match &args.output {
         Some(path) => std::fs::write(path, rendered).with_context(|| format!("writing {}", path.display()))?,
@@ -307,7 +332,7 @@ async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
             path.display()
         );
     }
-    Ok(if outcome.report.has_differences() { ExitCode::from(1) } else { ExitCode::SUCCESS })
+    Ok(if outcome.report.passes() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 fn read_plan(path: &PathBuf) -> Result<Plan> {
