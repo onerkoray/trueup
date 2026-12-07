@@ -19,7 +19,7 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 - [x] PostgreSQL TLS with server certificate and hostname verification
 - [x] MySQL 8.4 / MariaDB 11.4 adapter, InnoDB snapshots and guarded apply
 - [x] MySQL ↔ MariaDB and MySQL/MariaDB ↔ PostgreSQL and SQLite integration tests
-- SQL Server adapter (`tiberius`)
+- [x] SQL Server adapter (`tiberius`): snapshot reads, binary key order, guarded apply, in-database fingerprints on 2019+ (opt-in bisect)
 - [x] Cross-engine conformance suite: one fixture, every engine pair (fingerprints)
 - [x] On-demand CI binary packages for Linux, macOS, and Windows
 - [x] Attach the packages to tagged releases

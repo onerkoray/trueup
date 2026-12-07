@@ -973,6 +973,11 @@ async fn diff_table(
     };
     let blocker = match opts.strategy {
         Strategy::Stream => Some("--strategy stream".to_owned()),
+        // SQL Server's HASHBYTES costs several microseconds per row, more
+        // than streaming the row: bisect only when asked for (slow links).
+        Strategy::Auto if [&*source, &*target].iter().any(|c| c.dialect() == trueup_sql::Dialect::SqlServer) => {
+            Some("SQL Server streams faster than it fingerprints".to_owned())
+        }
         Strategy::Auto | Strategy::Bisect => bisect_blocker(source, target, s, t, cmp),
     };
     match blocker {

@@ -208,8 +208,11 @@ read-only token; the action then reports in the job summary only.
 | SQLite 3 | Use `sqlite://path/to/file.db`. |
 | MySQL 8.4 | Use `mysql://…/database`. InnoDB tables. |
 | MariaDB 11.4 | Use `mariadb://…/database`. InnoDB tables. |
+| SQL Server 2017+ | Use `sqlserver://user:password@host:1433/database`. The database must allow snapshot isolation. |
 
-For MySQL and MariaDB, append `?require_ssl=true` for TLS with certificate and hostname verification. The URL database is the default scan scope. The adapter handles unsigned BIGINT, decimal values, binary columns, and microsecond timestamps. MariaDB exposes its JSON alias as text. Zero dates, extended or negative TIME durations, and unsupported types fail the scan explicitly. SQL Server is on the [roadmap](ROADMAP.md).
+For MySQL and MariaDB, append `?require_ssl=true` for TLS with certificate and hostname verification. The URL database is the default scan scope. The adapter handles unsigned BIGINT, decimal values, binary columns, and microsecond timestamps. MariaDB exposes its JSON alias as text. Zero dates, extended or negative TIME durations, and unsupported types fail the scan explicitly.
+
+For SQL Server, TLS with certificate verification is the default; add `?ca=/path/ca.pem` to trust a private CA or `?encrypt=false` for a plain connection (there is no option to skip verification). Reads run in one `SNAPSHOT` transaction, so run `ALTER DATABASE … SET ALLOW_SNAPSHOT_ISOLATION ON` once. Keys sort by code unit (`Latin1_General_100_BIN2`) whatever the column collation, so `Z` and `z`, or `ab` and `ab `, are different keys, as on every other engine. Apply guards compare text in binary and check lengths, because `=` in SQL Server ignores trailing spaces. `rowversion` columns are left out (they differ in every database), computed columns are compared but not written, and `IDENTITY` values are inserted with `IDENTITY_INSERT`. Tables with triggers or cascading foreign keys are outside the apply scope. On SQL Server 2019 and later, segment fingerprints are computed in the database (through a UTF-8 collation) and agree with every other engine in the conformance suite; but `HASHBYTES` costs more per row than streaming the row, so `auto` streams SQL Server tables and `--strategy bisect` uses fingerprints only when asked, for links where moving rows is the expensive part.
 
 ## How plans protect the target
 

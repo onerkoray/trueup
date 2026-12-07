@@ -11,7 +11,7 @@ use trueup_core::normalize::ColumnRule;
 
 use trueup_core::{LogicalType, Profile, Value};
 
-use crate::{Dialect, mysql_text_bytes};
+use crate::{Dialect, SQLSERVER_BINARY, mysql_text_bytes};
 
 /// Name of the SQLite scalar function the connector registers; it runs the
 /// Rust reference implementation inside SQLite.
@@ -73,6 +73,19 @@ fn key_expr(d: Dialect, k: &KeyColumn<'_>) -> String {
         (Dialect::Postgres, LogicalType::Text) => format!("{ident} COLLATE \"C\""),
         (Dialect::Mysql, LogicalType::Text | LogicalType::Uuid) => mysql_text_bytes(&ident),
         (Dialect::Sqlite, LogicalType::Text) => format!("{ident} COLLATE BINARY"),
+        // Code-unit order; non-Unicode columns are widened first so the
+        // order is Unicode's, not the code page's.
+        (Dialect::SqlServer, LogicalType::Text) => {
+            let t = k.type_name.to_ascii_lowercase();
+            if t.starts_with('n') {
+                format!("{ident} COLLATE {SQLSERVER_BINARY}")
+            } else {
+                format!("CAST({ident} AS nvarchar(max)) COLLATE {SQLSERVER_BINARY}")
+            }
+        }
+        // uniqueidentifier sorts bytes 10–15 first; its text sorts like
+        // trueup's byte order.
+        (Dialect::SqlServer, LogicalType::Uuid) => format!("CONVERT(char(36), {ident}) COLLATE {SQLSERVER_BINARY}"),
         _ => ident,
     }
 }
@@ -81,6 +94,7 @@ fn key_literal(d: Dialect, k: &KeyColumn<'_>, v: &Value) -> String {
     let lit = d.literal(v, k.type_name);
     match (d, k.side) {
         (Dialect::Mysql, LogicalType::Text | LogicalType::Uuid) => mysql_text_bytes(&lit),
+        (Dialect::SqlServer, LogicalType::Uuid) => format!("UPPER('{v}')"),
         _ => lit,
     }
 }
@@ -90,6 +104,9 @@ pub fn range_predicate(d: Dialect, keys: &[KeyColumn<'_>], range: &KeyRange) -> 
     let tuple = |parts: Vec<String>| {
         if parts.len() == 1 { parts.into_iter().next().unwrap_or_default() } else { format!("({})", parts.join(", ")) }
     };
+    if d == Dialect::SqlServer {
+        return sqlserver_range(keys, range);
+    }
     let lhs = tuple(keys.iter().map(|k| key_expr(d, k)).collect());
     let bound = |values: &[Value]| tuple(keys.iter().zip(values).map(|(k, v)| key_literal(d, k, v)).collect());
     let mut parts = Vec::new();
@@ -103,6 +120,43 @@ pub fn range_predicate(d: Dialect, keys: &[KeyColumn<'_>], range: &KeyRange) -> 
         // Row-value equality works on every supported engine (SQLite ≥ 3.15);
         // an empty set matches nothing.
         let any = keys.iter().map(|k| format!("{lhs} = {}", bound(k))).collect::<Vec<_>>();
+        parts.push(if any.is_empty() { "1 = 0".to_owned() } else { format!("({})", any.join(" OR ")) });
+    }
+    (!parts.is_empty()).then(|| parts.join(" AND "))
+}
+
+/// SQL Server has no row-value comparison: `(a, b) >= (x, y)` becomes
+/// `a > x OR (a = x AND b >= y)`.
+fn sqlserver_range(keys: &[KeyColumn<'_>], range: &KeyRange) -> Option<String> {
+    let d = Dialect::SqlServer;
+    let cols: Vec<String> = keys.iter().map(|k| key_expr(d, k)).collect();
+    let lits = |values: &[Value]| keys.iter().zip(values).map(|(k, v)| key_literal(d, k, v)).collect::<Vec<_>>();
+    let compare = |values: &[Value], last: &str| {
+        let lits = lits(values);
+        let mut alternatives = Vec::new();
+        for i in 0..cols.len() {
+            let mut terms: Vec<String> = (0..i).map(|j| format!("{} = {}", cols[j], lits[j])).collect();
+            let op = if i + 1 == cols.len() { last } else { &last[..1] };
+            terms.push(format!("{} {op} {}", cols[i], lits[i]));
+            alternatives.push(if terms.len() == 1 { terms.remove(0) } else { format!("({})", terms.join(" AND ")) });
+        }
+        format!("({})", alternatives.join(" OR "))
+    };
+    let mut parts = Vec::new();
+    if let Some(lo) = &range.lo {
+        parts.push(compare(lo, ">="));
+    }
+    if let Some(hi) = &range.hi {
+        parts.push(compare(hi, "<"));
+    }
+    if let Some(set) = &range.keys {
+        let any: Vec<String> = set
+            .iter()
+            .map(|k| {
+                let eq: Vec<String> = cols.iter().zip(lits(k)).map(|(c, l)| format!("{c} = {l}")).collect();
+                format!("({})", eq.join(" AND "))
+            })
+            .collect();
         parts.push(if any.is_empty() { "1 = 0".to_owned() } else { format!("({})", any.join(" OR ")) });
     }
     (!parts.is_empty()).then(|| parts.join(" AND "))
@@ -190,10 +244,76 @@ fn value_expr(d: Dialect, c: &FpColumn<'_>, profile: &Profile) -> Option<String>
                 _ => return None,
             }
         }
+        Dialect::SqlServer => sqlserver_value(c, profile, &id, p)?,
         Dialect::Sqlite => return None,
     };
     Some(expr)
 }
+
+/// `text(v)` as `nvarchar` on SQL Server.
+fn sqlserver_value(c: &FpColumn<'_>, profile: &Profile, id: &str, p: i64) -> Option<String> {
+    use LogicalType as L;
+    let t = c.type_name.to_ascii_lowercase();
+    // Integer nanoseconds as exact decimals, floored to the profile's
+    // precision (decimal arithmetic: no overflow past 2262, floor for
+    // instants before 1970).
+    let floor = |ns: String| format!("CAST(FLOOR(({ns}) / {p}) * {p} AS decimal(38,0))");
+    Some(match (c.rule.compare_as, c.side) {
+        (L::Bool | L::Int | L::Decimal, L::Bool) => format!("CASE WHEN {id} = 1 THEN N'1' WHEN {id} = 0 THEN N'0' END"),
+        (L::Int | L::Decimal, L::Int) => format!("CAST({id} AS nvarchar(40))"),
+        (L::Decimal, L::Decimal) => {
+            let s = if t.ends_with("money") {
+                format!("CAST(CAST({id} AS decimal(19,4)) AS nvarchar(60))")
+            } else {
+                format!("CAST({id} AS nvarchar(60))")
+            };
+            if decimal_trim(profile) {
+                // Drop trailing zeros, then a trailing point (no TRIM(TRAILING …) before 2022).
+                let zeros = format!("LEFT({s}, LEN({s}) - PATINDEX(N'%[^0]%', REVERSE({s})) + 1)");
+                format!(
+                    "CASE WHEN CHARINDEX(N'.', {s}) = 0 THEN {s} \
+                     WHEN RIGHT({zeros}, 1) = N'.' THEN LEFT({zeros}, LEN({zeros}) - 1) ELSE {zeros} END"
+                )
+            } else {
+                s
+            }
+        }
+        (L::Text, L::Text) => {
+            if t == "xml" || t == "text" || t == "ntext" {
+                return None;
+            }
+            let text = format!("CAST({id} AS nvarchar(max))");
+            let base = if c.rule.fixed_char && profile.trim_char_padding { format!("RTRIM({text})") } else { text };
+            if profile.empty_string_is_null { format!("NULLIF({base}, N'')") } else { base }
+        }
+        (L::Bytes, L::Bytes) if t != "image" => format!("LOWER(CONVERT(nvarchar(max), {id}, 2))"),
+        (L::Date, L::Date) => format!("CAST(DATEDIFF_BIG(day, '1970-01-01', {id}) AS nvarchar(20))"),
+        (L::Time, L::Time) => format!(
+            "CAST({} AS nvarchar(40))",
+            floor(format!(
+                "CAST(DATEDIFF_BIG(nanosecond, CAST('00:00:00' AS time(7)), CAST({id} AS time(7))) AS decimal(38,0))"
+            ))
+        ),
+        (L::Timestamp | L::TimestampTz, L::Timestamp | L::TimestampTz) => {
+            let utc = if t == "datetimeoffset" {
+                format!("CAST(SWITCHOFFSET({id}, '+00:00') AS datetime2(7))")
+            } else {
+                format!("CAST({id} AS datetime2(7))")
+            };
+            let ns = format!(
+                "CAST(DATEDIFF_BIG(day, '1970-01-01', {utc}) AS decimal(38,0)) * 86400000000000 \
+                 + DATEDIFF_BIG(nanosecond, CAST(CAST({utc} AS date) AS datetime2(7)), {utc})"
+            );
+            format!("CAST({} AS nvarchar(40))", floor(ns))
+        }
+        (L::Uuid, L::Uuid) => format!("LOWER(REPLACE(CONVERT(nvarchar(36), {id}), N'-', N''))"),
+        (L::Uuid, L::Text) => format!("LOWER(REPLACE(CAST({id} AS nvarchar(max)), N'-', N''))"),
+        _ => return None,
+    })
+}
+
+/// Text bytes as UTF-8 (SQL Server 2019+ collations).
+const SQLSERVER_UTF8: &str = "Latin1_General_100_BIN2_UTF8";
 
 /// SQL producing `field(v)` for one column on one side.
 pub fn field_expr(d: Dialect, c: &FpColumn<'_>, profile: &Profile) -> Option<String> {
@@ -214,6 +334,10 @@ fn wrap_field(d: Dialect, v: &str) -> String {
         Dialect::Postgres => {
             format!("CASE WHEN {v} IS NULL THEN 'N' ELSE 'V' || octet_length({v})::text || ':' || {v} END")
         }
+        Dialect::SqlServer => format!(
+            "CASE WHEN {v} IS NULL THEN N'N' ELSE CONCAT(N'V', \
+             DATALENGTH(CAST({v} COLLATE {SQLSERVER_UTF8} AS varchar(max))), N':', {v}) END"
+        ),
         _ => format!("IF({v} IS NULL, 'N', CONCAT('V', LENGTH({v}), ':', {v}))"),
     }
 }
@@ -278,6 +402,20 @@ pub fn segment_query(
                  LIMIT 18446744073709551615) AS vals) AS fp GROUP BY b"
             )
         }
+        Dialect::SqlServer => {
+            let values = values?.join(", ");
+            let row = format!(
+                "CAST(CONCAT(CAST(N'' AS nvarchar(max)), {}) COLLATE {SQLSERVER_UTF8} AS varchar(max))",
+                fields(d).join(", ")
+            );
+            format!(
+                "SELECT CAST(b AS varchar(20)), CAST(COUNT_BIG(*) AS varchar(20)), \
+                 CAST(SUM(CAST(SUBSTRING(h, 1, 4) AS bigint)) AS varchar(40)), \
+                 CAST(SUM(CAST(SUBSTRING(h, 5, 4) AS bigint)) AS varchar(40)) \
+                 FROM (SELECT b, HASHBYTES('MD5', {row}) AS h FROM (SELECT {bucket} AS b, {values} \
+                 FROM {table}{filter}) AS vals) AS fp GROUP BY b"
+            )
+        }
         Dialect::Sqlite => {
             let args: Vec<String> = columns.iter().map(|c| d.ident(c.name)).collect();
             format!(
@@ -297,6 +435,16 @@ fn bucket_expr(d: Dialect, keys: &[KeyColumn<'_>], bounds: &[Vec<Value>]) -> Str
     let tuple = |parts: Vec<String>| {
         if parts.len() == 1 { parts.into_iter().next().unwrap_or_default() } else { format!("({})", parts.join(", ")) }
     };
+    if d == Dialect::SqlServer {
+        let mut s = String::from("CASE");
+        for (i, b) in bounds.iter().enumerate() {
+            let below = sqlserver_range(keys, &KeyRange { hi: Some(b.clone()), ..KeyRange::default() })
+                .unwrap_or_else(|| "1 = 0".into());
+            let _ = write!(s, " WHEN {below} THEN {i}");
+        }
+        let _ = write!(s, " ELSE {} END", bounds.len());
+        return s;
+    }
     let lhs = tuple(keys.iter().map(|k| key_expr(d, k)).collect());
     let mut s = String::from("CASE");
     for (i, b) in bounds.iter().enumerate() {
@@ -314,6 +462,7 @@ pub fn count_query(d: Dialect, table: &str, keys: &[KeyColumn<'_>], range: &KeyR
         Dialect::Mysql => format!("SELECT CAST(COUNT(*) AS CHAR) FROM {table}{filter}"),
         Dialect::Postgres => format!("SELECT count(*)::text FROM {table}{filter}"),
         Dialect::Sqlite => format!("SELECT CAST(count(*) AS TEXT) FROM {table}{filter}"),
+        Dialect::SqlServer => format!("SELECT CAST(COUNT_BIG(*) AS varchar(20)) FROM {table}{filter}"),
     }
 }
 
@@ -393,5 +542,49 @@ mod tests {
         let q = segment_query(Dialect::Sqlite, "\"t\"", &cols, &keys, &KeyRange::all(), &bounds, &p).expect("q");
         assert!(q.contains("CASE WHEN \"id\" < 10 THEN 0 WHEN \"id\" < 20 THEN 1 ELSE 2 END"), "{q}");
         assert!(q.contains("trueup_fp(\"id\")"));
+    }
+}
+
+#[cfg(test)]
+mod sqlserver_tests {
+    use super::*;
+
+    #[test]
+    fn composite_ranges_are_expanded_without_row_values() {
+        let keys = [
+            KeyColumn { name: "a", side: LogicalType::Text, type_name: "nvarchar" },
+            KeyColumn { name: "b", side: LogicalType::Int, type_name: "int" },
+        ];
+        let range = KeyRange {
+            lo: Some(vec![Value::Text("x".into()), Value::Int(1)]),
+            hi: Some(vec![Value::Text("y".into()), Value::Int(2)]),
+            keys: None,
+        };
+        let a = "[a] COLLATE Latin1_General_100_BIN2";
+        assert_eq!(
+            range_predicate(Dialect::SqlServer, &keys, &range).as_deref(),
+            Some(&*format!("({a} > N'x' OR ({a} = N'x' AND [b] >= 1)) AND ({a} < N'y' OR ({a} = N'y' AND [b] < 2))"))
+        );
+        let points = KeyRange::keys(vec![vec![Value::Text("x".into()), Value::Int(1)]]);
+        assert_eq!(
+            range_predicate(Dialect::SqlServer, &keys, &points).as_deref(),
+            Some(&*format!("(({a} = N'x' AND [b] = 1))"))
+        );
+        let narrow = [KeyColumn { name: "c", side: LogicalType::Text, type_name: "varchar" }];
+        let only = KeyRange { lo: Some(vec![Value::Text("q".into())]), ..KeyRange::default() };
+        assert_eq!(
+            range_predicate(Dialect::SqlServer, &narrow, &only).as_deref(),
+            Some("(CAST([c] AS nvarchar(max)) COLLATE Latin1_General_100_BIN2 >= N'q')")
+        );
+        let profile = Profile::cross_engine();
+        let column = |t: LogicalType, type_name| FpColumn {
+            name: "x",
+            side: t,
+            type_name,
+            rule: ColumnRule { compare_as: t, fixed_char: false, is_key: false },
+        };
+        assert!(supported(Dialect::SqlServer, &[column(LogicalType::Int, "int")], &profile));
+        assert!(!supported(Dialect::SqlServer, &[column(LogicalType::Float, "float")], &profile));
+        assert!(!supported(Dialect::SqlServer, &[column(LogicalType::Text, "ntext")], &profile));
     }
 }

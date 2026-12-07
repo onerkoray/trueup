@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **SQL Server.** `sqlserver://user:password@host/database` (or `mssql://`)
+  for SQL Server 2017 and later: catalog from `sys.*` (primary keys, unique
+  indexes, foreign keys, identity and computed columns), reads in one
+  `SNAPSHOT` transaction, keys ordered by code unit under
+  `Latin1_General_100_BIN2` with composite ranges expanded, and guarded
+  apply in one `XACT_ABORT` transaction with `IDENTITY_INSERT` for
+  identity columns. Guards compare text in binary and check lengths,
+  because SQL Server's `=` ignores trailing spaces and the column
+  collation's case rules. TLS verifies the certificate (`ca=` for a
+  private CA, `encrypt=false` for none). Tested against SQL Server 2022 in
+  CI, including SQLite ↔ SQL Server sync both ways. On SQL Server 2019+
+  segment fingerprints run in the database (`HASHBYTES` over the row's
+  UTF-8 text) and join the cross-engine conformance suite; because they
+  cost more per row than streaming, `auto` streams SQL Server tables and
+  `--strategy bisect` opts in.
+
 - **Faster row comparison.** Identical raw values are prepared once
   instead of twice, integers no longer take four allocations on their way
   to the cross-engine decimal form, and decimal comparison no longer builds
