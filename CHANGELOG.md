@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Unique swaps can be planned.** Rows that exchange or rotate unique
+  values used to make the plan impossible. With `--park-unique-swaps`, one
+  row of each cycle is parked on a temporary value first: `NULL` where the
+  column allows it, otherwise the lowest integer of its type (highest when
+  unsigned), a `~trueup.park.N` text within the declared length, or an
+  `ff…` UUID, checked against every value of the plan. It then takes its
+  final value once the others have moved. Each swap adds one guarded
+  update; the plan file records `parked`, `plan show` and the SQL preview
+  say so, and the inverse plan restores the original values in a valid
+  order. Without the flag the refusal now names the option. Tested on
+  SQLite, PostgreSQL, MySQL 8.4 and MariaDB 11.4.
+
 - **Parallel tables.** With PostgreSQL and more than one table, `--jobs`
   now spreads whole tables over the connection pairs that share the
   exported snapshot, for streaming as well as bisection; each lane runs on

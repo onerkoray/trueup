@@ -12,6 +12,9 @@
 
 pub mod graph;
 mod order;
+mod park;
+
+pub use park::PlanOptions;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -152,6 +155,10 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// Constraints must be deferred to commit for this plan to apply.
     pub requires_deferred_constraints: bool,
+    /// Unique swaps broken by parking a row on a temporary value; each adds
+    /// one update (see [`PlanOptions::park_unique_swaps`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub parked: usize,
     /// BLAKE3 of the plan with this field empty.
     pub hash: String,
 }
@@ -180,6 +187,19 @@ impl Plan {
         tables: Vec<TablePlan>,
         catalog: &Catalog,
         created_at: String,
+    ) -> Result<Self, PlanError> {
+        Self::build_with(source, target, profile, tables, catalog, created_at, PlanOptions::default())
+    }
+
+    /// [`Plan::build`] with options.
+    pub fn build_with(
+        source: Endpoint,
+        target: Endpoint,
+        profile: Profile,
+        tables: Vec<TablePlan>,
+        catalog: &Catalog,
+        created_at: String,
+        options: PlanOptions,
     ) -> Result<Self, PlanError> {
         let mut tables: Vec<TablePlan> = tables.into_iter().filter(|t| !t.is_empty()).collect();
         let index: HashMap<TableName, usize> = tables.iter().enumerate().map(|(i, t)| (t.table.clone(), i)).collect();
@@ -226,15 +246,36 @@ impl Plan {
             dependencies,
             steps: Vec::new(),
             requires_deferred_constraints: false,
+            parked: 0,
             hash: String::new(),
         };
-        plan.order()?;
+        let mut parker = options.park_unique_swaps.then(|| park::Parker::new(&plan, catalog));
+        loop {
+            match plan.order() {
+                Ok(()) => break,
+                Err(stall) => {
+                    let parked = match (&mut parker, stall.unique_only) {
+                        (Some(p), true) => p.park(&mut plan, &stall.cycle),
+                        (None, true) => Err("--park-unique-swaps can break it with a temporary value".to_owned()),
+                        _ => Err(String::new()),
+                    };
+                    if let Err(why) = parked {
+                        let mut msg = stall.message;
+                        if !why.is_empty() {
+                            msg = format!("{msg} ({why})");
+                        }
+                        return Err(PlanError::RowCycle(msg));
+                    }
+                    plan.parked += 1;
+                }
+            }
+        }
         plan.seal();
         Ok(plan)
     }
 
     /// Computes `steps` at row level (see `order.rs`).
-    fn order(&mut self) -> Result<(), PlanError> {
+    fn order(&mut self) -> Result<(), order::Stall> {
         for tp in &mut self.tables {
             let key_len = tp.key_len;
             for rows in [&mut tp.inserts, &mut tp.deletes] {
@@ -315,6 +356,10 @@ impl Plan {
     }
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 fn resolve(name: &TableName, context: &TableName) -> TableName {
     if name.schema.is_none() && context.schema.is_some() {
         TableName { schema: context.schema.clone(), name: name.name.clone() }
@@ -326,6 +371,7 @@ fn resolve(name: &TableName, context: &TableName) -> TableName {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use trueup_core::{Column, ForeignKey, LogicalType, Table};
 
     fn table(name: &str, cols: &[&str], fks: Vec<ForeignKey>) -> Table {
@@ -504,6 +550,87 @@ mod tests {
                 );
             }
             other => panic!("expected a refused swap, got {other:?}"),
+        }
+    }
+
+    fn build_parking(tables: Vec<TablePlan>, catalog: &Catalog) -> Result<Plan, PlanError> {
+        let opts = PlanOptions { park_unique_swaps: true };
+        Plan::build_with(ep("src"), ep("dst"), Profile::strict(), tables, catalog, "t".into(), opts)
+    }
+
+    /// Replays a plan's updates on `rows` (id → value), checking the unique
+    /// column after every statement, as the database would.
+    fn replay(plan: &Plan, rows: &mut HashMap<i128, Value>) {
+        for st in &plan.steps {
+            let tp = &plan.tables[st.table];
+            for &r in &st.rows {
+                let u = &tp.updates[r];
+                let Value::Int(id) = u.old[0] else { panic!("key") };
+                assert_eq!(rows[&id], u.old[1], "guard of {id}");
+                rows.insert(id, u.new[1].clone());
+                let mut seen = std::collections::HashSet::new();
+                for v in rows.values().filter(|v| !v.is_null()) {
+                    assert!(seen.insert(v.to_string()), "duplicate {v} after updating {id}: {rows:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unique_swaps_park_on_a_temporary_value_when_allowed() {
+        let mut t = table("users", &["id", "email"], vec![]);
+        t.columns[1].nullable = false;
+        t.columns[1].type_name = "integer".into();
+        let catalog = Catalog { tables: vec![unique(t, &["email"])] };
+        // A three-way rotation: 1 takes 20, 2 takes 30, 3 takes 10.
+        let mut users = tp("users", &["id", "email"]);
+        users.updates = vec![upd(1, 10, 20), upd(2, 20, 30), upd(3, 30, 10)];
+        assert!(build(vec![users.clone()], &catalog).is_err_and(|e| e.to_string().contains("--park-unique-swaps")));
+        let plan = build_parking(vec![users], &catalog).expect("plan");
+        assert_eq!(plan.parked, 1);
+        assert_eq!(plan.stats().updates, 4);
+        let parked: Vec<_> = plan.tables[0].updates.iter().map(|u| u.new[1].clone()).collect();
+        assert!(parked.contains(&Value::Int(-(1 << 31))), "{parked:?}");
+
+        let start = |v: [i128; 3]| HashMap::from([(1, Value::Int(v[0])), (2, Value::Int(v[1])), (3, Value::Int(v[2]))]);
+        let mut rows = start([10, 20, 30]);
+        replay(&plan, &mut rows);
+        assert_eq!(rows, start([20, 30, 10]));
+        // The inverse orders itself without parking anew.
+        let inv = plan.inverse();
+        assert_eq!(inv.steps.iter().map(|s| s.rows.len()).sum::<usize>(), 4);
+        replay(&inv, &mut rows);
+        assert_eq!(rows, start([10, 20, 30]));
+        // The file round-trips; plans without parking keep their old shape.
+        assert_eq!(Plan::from_json(&plan.to_json()).expect("valid"), plan);
+        assert!(!build(vec![tp("users", &["id", "email"])], &catalog).expect("empty").to_json().contains("parked"));
+    }
+
+    #[test]
+    fn parking_prefers_null_and_respects_declared_lengths() {
+        for (nullable, type_name, logical, expect) in [
+            (true, "varchar(40)", LogicalType::Text, Some(Value::Null)),
+            (false, "varchar(40)", LogicalType::Text, Some(Value::Text("~trueup.park.1".into()))),
+            (false, "varchar(3)", LogicalType::Text, Some(Value::Text("~1".into()))),
+            (false, "varchar(1)", LogicalType::Text, None),
+            (false, "numeric(10,2)", LogicalType::Decimal, None),
+        ] {
+            let mut t = table("users", &["id", "email"], vec![]);
+            t.columns[1].nullable = nullable;
+            t.columns[1].type_name = type_name.into();
+            t.columns[1].logical = logical;
+            let catalog = Catalog { tables: vec![unique(t, &["email"])] };
+            let mut users = tp("users", &["id", "email"]);
+            users.updates = vec![upd(1, 10, 20), upd(2, 20, 10)];
+            match (build_parking(vec![users], &catalog), expect) {
+                (Ok(plan), Some(v)) => {
+                    assert!(plan.tables[0].updates.iter().any(|u| u.new[1] == v), "{type_name}: {:?}", plan.tables[0]);
+                }
+                (Err(PlanError::RowCycle(msg)), None) => {
+                    assert!(msg.contains("no temporary value to park on"), "{type_name}: {msg}");
+                }
+                (other, _) => panic!("{type_name}: {other:?}"),
+            }
         }
     }
 

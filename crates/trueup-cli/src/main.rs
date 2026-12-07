@@ -82,6 +82,12 @@ struct DiffArgs {
     /// Stop collecting plan rows after this many changes.
     #[arg(long, default_value_t = 1_000_000)]
     max_plan_changes: usize,
+    /// Plan rows that swap unique values by parking one row of each swap on
+    /// a temporary value (NULL where allowed, else an unused value of the
+    /// column's type) inside the apply's transaction. Without it, swaps are
+    /// reported and the plan is refused.
+    #[arg(long, requires = "plan")]
+    park_unique_swaps: bool,
     /// auto: fingerprint key ranges inside each database and stream only the
     /// ranges that differ, where every column allows it; stream: move every
     /// row; bisect: like auto, but say why a table had to stream.
@@ -331,6 +337,7 @@ async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
         attribution: !args.no_attribution,
         recheck: args.recheck,
         recheck_max: args.recheck_max,
+        park_unique_swaps: args.park_unique_swaps,
         ..DiffOptions::default()
     };
     let mut source = Connection::open(&args.source).await.context("opening source")?;
@@ -384,6 +391,10 @@ fn summarise(plan: &Plan) -> String {
     let _ = writeln!(s, "total    {}", plan.stats());
     if plan.requires_deferred_constraints {
         let _ = writeln!(s, "note     foreign keys are checked at commit (cycle in the data)");
+    }
+    if plan.parked > 0 {
+        let _ =
+            writeln!(s, "note     {} unique swap(s) parked on a temporary value (one extra update each)", plan.parked);
     }
     let _ = writeln!(s, "\nexecution order:");
     for (i, step) in plan.steps.iter().enumerate() {

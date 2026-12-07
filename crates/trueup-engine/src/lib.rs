@@ -80,6 +80,9 @@ pub struct DiffOptions {
     pub recheck: Option<std::time::Duration>,
     /// Most differing rows per table kept for the recheck.
     pub recheck_max: usize,
+    /// Break rows swapping unique values by parking one row of each cycle
+    /// on a temporary value ([`trueup_plan::PlanOptions`]).
+    pub park_unique_swaps: bool,
 }
 
 /// Comparison strategy (ARCHITECTURE.md §7).
@@ -111,6 +114,7 @@ impl Default for DiffOptions {
             attribution: true,
             recheck: None,
             recheck_max: 100_000,
+            park_unique_swaps: false,
         }
     }
 }
@@ -314,13 +318,14 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
         ));
     }
     let plan = if opts.plan {
-        let built = Plan::build(
+        let built = Plan::build_with(
             report.source.clone(),
             report.target.clone(),
             opts.profile.clone(),
             plans,
             &target_catalog,
             started_at,
+            trueup_plan::PlanOptions { park_unique_swaps: opts.park_unique_swaps },
         );
         let plan = match built {
             Ok(plan) => plan,
@@ -333,6 +338,13 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
             }
             Err(e) => return Err(e.into()),
         };
+        if plan.parked > 0 {
+            report.notes.push(format!(
+                "{} unique swap(s) go through a temporary value: one row of each is parked first, \
+                 which adds one update each",
+                plan.parked
+            ));
+        }
         if plan.tables.iter().any(|t| t.columns.iter().any(|c| c.identity_always) && !t.inserts.is_empty()) {
             report.notes.push(
                 "the plan inserts explicit values into identity columns; advance their sequences after applying".into(),

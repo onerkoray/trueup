@@ -297,6 +297,13 @@ pub fn render_script(plan: &Plan, dialect: Dialect) -> String {
     let _ = writeln!(s, "-- target: {target_display} ({target_engine})");
     let _ = writeln!(s, "-- profile: {profile}; {stats}");
     let _ = writeln!(s, "-- Every UPDATE/DELETE must affect exactly one row; `trueup apply` aborts otherwise.");
+    if plan.parked > 0 {
+        let _ = writeln!(
+            s,
+            "-- {} unique swap(s): one row of each is parked on a temporary value, then given its final value.",
+            plan.parked
+        );
+    }
     if dialect == Dialect::Sqlite {
         // PRAGMA foreign_keys is a no-op inside a transaction.
         for p in prologue(plan, dialect).iter().filter(|p| p.contains("foreign_keys = ON")) {
