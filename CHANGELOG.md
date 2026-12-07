@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **trueup in the browser.** `trueup-wasm` compiles the engine and the
+  SQLite adapter to WebAssembly (SQLite from `sqlite-wasm-rs`, no C
+  toolchain). The page in `web/` opens two dropped SQLite or CSV files as
+  in-memory databases, shows the HTML report, the SQL plan and the text
+  report, applies the plan, and downloads the patched SQLite or CSV file.
+  Nothing is uploaded: the page's CSP allows no network requests. CI builds
+  the module and runs a Node smoke test; `pages.yml` deploys the page.
+  Under the hood: tokio's multi-threaded runtime is now native-only, the
+  SQLite adapter reads rows inline on wasm, `Instant` comes from
+  `web-time`, and SQLite connections can be opened from and saved to bytes.
+
 - **SQL Server.** `sqlserver://user:password@host/database` (or `mssql://`)
   for SQL Server 2017 and later: catalog from `sys.*` (primary keys, unique
   indexes, foreign keys, identity and computed columns), reads in one

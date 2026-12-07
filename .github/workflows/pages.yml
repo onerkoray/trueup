@@ -1,0 +1,57 @@
+name: Browser build (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "web/**", "Cargo.toml", "Cargo.lock", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the WebAssembly module
+        run: cargo +stable build --locked --release -p trueup-wasm --target wasm32-unknown-unknown
+      - name: Generate JavaScript bindings (wasm-bindgen version pinned by Cargo.lock)
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/"/, "", $3); print $3}' Cargo.lock)
+          cargo +stable install --locked wasm-bindgen-cli --version "$version"
+          wasm-bindgen --target web --no-typescript --out-dir web/pkg \
+            target/wasm32-unknown-unknown/release/trueup_wasm.wasm
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node web/smoke.mjs
+      - name: Site files only
+        run: mkdir site && cp -r web/index.html web/app.js web/style.css web/pkg site/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    # Needs Settings → Pages → Source: GitHub Actions.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

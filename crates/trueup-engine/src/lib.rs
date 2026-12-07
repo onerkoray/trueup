@@ -10,7 +10,8 @@ pub mod report;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::time::Instant;
+// std::time::Instant panics in the browser; web-time is the same type natively.
+use web_time::Instant;
 
 use futures_util::StreamExt;
 use trueup_connect::{ConnectError, Connection, ExecReport, FpColumn, KeyRange, RowStream, validate_mysql_plan_table};
@@ -241,6 +242,7 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
         // On a multi-threaded runtime each lane gets its own OS thread, so
         // decoding and comparing rows use several cores; otherwise the lanes
         // interleave on this task.
+        #[cfg(not(target_family = "wasm"))]
         let results = match tokio::runtime::Handle::try_current() {
             Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
                 tokio::task::block_in_place(|| {
@@ -258,6 +260,8 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
             }
             _ => futures_util::future::join_all(runs).await,
         };
+        #[cfg(target_family = "wasm")]
+        let results = futures_util::future::join_all(runs).await;
         let mut exhausted = false;
         let mut first_error = None;
         let mut by_slot = Vec::new();

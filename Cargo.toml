@@ -6,6 +6,7 @@ members = [
     "crates/trueup-connect",
     "crates/trueup-engine",
     "crates/trueup-cli",
+    "crates/trueup-wasm",
 ]
 resolver = "3"
 
@@ -29,7 +30,7 @@ hex = "0.4"
 md5 = { version = "0.10", package = "md-5" }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring"] }
 proptest = "1"
-rusqlite = { version = "0.43", features = ["bundled", "functions"] }
+rusqlite = { version = "0.43", features = ["bundled", "functions", "serialize"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 ryu = "1"
@@ -37,7 +38,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
 tokio-postgres-rustls = "0.14"
 unicode-normalization = "0.1"
@@ -47,7 +48,7 @@ trueup-core = { path = "crates/trueup-core", version = "0.5.0" }
 trueup-plan = { path = "crates/trueup-plan", version = "0.5.0" }
 trueup-sql = { path = "crates/trueup-sql", version = "0.5.0" }
 trueup-connect = { path = "crates/trueup-connect", version = "0.5.0", default-features = false }
-trueup-engine = { path = "crates/trueup-engine", version = "0.5.0" }
+trueup-engine = { path = "crates/trueup-engine", version = "0.5.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

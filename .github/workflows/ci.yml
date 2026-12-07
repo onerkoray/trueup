@@ -56,6 +56,26 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
       - run: cargo +stable build --locked -p trueup-core --target wasm32-unknown-unknown
 
+  browser:
+    name: trueup in the browser (WebAssembly + SQLite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +stable test --locked -p trueup-wasm
+      - run: cargo +stable build --locked --release -p trueup-wasm --target wasm32-unknown-unknown
+      - name: wasm-bindgen (version pinned by Cargo.lock) and a Node smoke test
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/"/, "", $3); print $3}' Cargo.lock)
+          cargo +stable install --locked wasm-bindgen-cli --version "$version"
+          wasm-bindgen --target web --no-typescript --out-dir web/pkg \
+            target/wasm32-unknown-unknown/release/trueup_wasm.wasm
+          node web/smoke.mjs
+
   postgres:
     name: PostgreSQL ${{ matrix.pg }} end-to-end
     needs: checks

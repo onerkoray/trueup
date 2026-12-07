@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>trueup in the browser: diff two SQLite or CSV files</title>
+  <meta name="description" content="Compare two SQLite databases or CSV files row by row and get a reviewable SQL plan. Runs entirely in your browser with WebAssembly; nothing is uploaded.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>trueup <span>in the browser</span></h1>
+  <p>Drop two <strong>SQLite</strong> databases or <strong>CSV</strong> files. trueup matches rows by key, shows what differs, and writes the SQL that brings the target in line with the source. Everything runs here, in WebAssembly: <strong>the files never leave this machine</strong>.</p>
+</header>
+
+<main>
+  <section class="inputs">
+    <label class="drop" id="drop-source" tabindex="0">
+      <span class="role">Source</span>
+      <span class="hint">the version that is right</span>
+      <span class="file" id="name-source">Drop a .sqlite, .db or .csv file, or click</span>
+      <input type="file" id="file-source" accept=".sqlite,.sqlite3,.db,.csv,.tsv">
+    </label>
+    <label class="drop" id="drop-target" tabindex="0">
+      <span class="role">Target</span>
+      <span class="hint">the version to bring in line</span>
+      <span class="file" id="name-target">Drop a .sqlite, .db or .csv file, or click</span>
+      <input type="file" id="file-target" accept=".sqlite,.sqlite3,.db,.csv,.tsv">
+    </label>
+  </section>
+
+  <details class="options">
+    <summary>Options</summary>
+    <div class="grid">
+      <label>Profile
+        <select id="profile">
+          <option value="cross-engine">cross-engine (µs timestamps, 15-digit floats, decimal scale ignored)</option>
+          <option value="strict">strict (bit-exact)</option>
+        </select>
+      </label>
+      <label>CSV key columns <input id="csv-key" placeholder="first column" spellcheck="false"></label>
+      <label>CSV table name <input id="csv-table" placeholder="data" spellcheck="false"></label>
+      <label>Only tables <input id="tables" placeholder="all" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" id="ignore-case"> ignore case in text</label>
+      <label class="check"><input type="checkbox" id="empty-null"> empty text equals NULL</label>
+      <label class="check"><input type="checkbox" id="park"> plan unique-value swaps through a temporary value</label>
+    </div>
+  </details>
+
+  <div class="actions">
+    <button id="compare" disabled>Compare</button>
+    <button id="example" class="secondary">Try an example</button>
+    <span id="status" role="status"></span>
+  </div>
+
+  <section id="result" hidden>
+    <div class="summary" id="summary"></div>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="report" aria-selected="true">Report</button>
+      <button role="tab" data-tab="sql" aria-selected="false">SQL plan</button>
+      <button role="tab" data-tab="text" aria-selected="false">Text</button>
+    </nav>
+    <div class="tab" id="tab-report"><iframe id="report" title="trueup report" sandbox></iframe></div>
+    <div class="tab" id="tab-sql" hidden><pre id="sql"></pre></div>
+    <div class="tab" id="tab-text" hidden><pre id="text"></pre></div>
+    <div class="downloads">
+      <button id="dl-html" class="secondary">report.html</button>
+      <button id="dl-json" class="secondary">report.json</button>
+      <button id="dl-plan" class="secondary">plan.json</button>
+      <button id="dl-sql" class="secondary">plan.sql</button>
+      <button id="apply">Apply to target and download</button>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>The same engine as the <a href="https://github.com/onerkoray/trueup">trueup CLI</a>, compiled to WebAssembly with SQLite. Plans are guarded: every update and delete must hit exactly the row it saw, or nothing is applied. For PostgreSQL, MySQL, MariaDB and SQL Server, use the CLI. <span id="version"></span></p>
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

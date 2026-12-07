@@ -19,6 +19,7 @@ use trueup_sql::{Dialect, Statement};
 
 use crate::{BucketRow, ConnectError, ExecReport, Result, RowStream, guard_error, key_columns, range_filter};
 
+#[cfg(not(target_family = "wasm"))]
 const BATCH: usize = 1024;
 
 #[derive(Debug)]
@@ -30,6 +31,7 @@ pub struct SqliteConnection {
 
 /// Accepts `sqlite://path`, `sqlite:path`, `sqlite::memory:` and bare paths
 /// ending in `.db`, `.sqlite` or `.sqlite3`.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn path_from_url(url: &str) -> Option<String> {
     if let Some(p) = url.strip_prefix("sqlite://").or_else(|| url.strip_prefix("sqlite:")) {
         return Some(p.to_owned());
@@ -44,6 +46,7 @@ fn lock(conn: &Mutex<rusqlite::Connection>) -> MutexGuard<'_, rusqlite::Connecti
     conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(not(target_family = "wasm"))]
 async fn blocking<T: Send + 'static>(
     conn: &Arc<Mutex<rusqlite::Connection>>,
     f: impl FnOnce(&mut rusqlite::Connection) -> Result<T> + Send + 'static,
@@ -52,7 +55,18 @@ async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(move || f(&mut lock(&conn))).await.map_err(|e| ConnectError::Task(e.to_string()))?
 }
 
+/// In the browser there is one thread and SQLite runs in memory: call directly.
+#[cfg(target_family = "wasm")]
+#[allow(clippy::unused_async)]
+async fn blocking<T: Send + 'static>(
+    conn: &Arc<Mutex<rusqlite::Connection>>,
+    f: impl FnOnce(&mut rusqlite::Connection) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    f(&mut lock(conn))
+}
+
 impl SqliteConnection {
+    #[cfg(not(target_family = "wasm"))]
     pub async fn open(path: &str, url: &str) -> Result<Self> {
         let path = path.to_owned();
         let conn = tokio::task::spawn_blocking(move || {
@@ -61,6 +75,18 @@ impl SqliteConnection {
         .await
         .map_err(|e| ConnectError::Task(e.to_string()))??;
         Ok(Self { conn: Arc::new(Mutex::new(conn)), display: url.to_owned(), in_snapshot: false })
+    }
+
+    /// An in-memory database holding a copy of `bytes` (a SQLite file).
+    pub fn from_bytes(bytes: &[u8], label: &str) -> Result<Self> {
+        let mut conn = rusqlite::Connection::open_in_memory()?;
+        conn.deserialize_read_exact(rusqlite::MAIN_DB, bytes, bytes.len(), false)?;
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), display: label.to_owned(), in_snapshot: false })
+    }
+
+    /// The database as SQLite file bytes.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        Ok(lock(&self.conn).serialize(rusqlite::MAIN_DB)?.to_vec())
     }
 
     pub async fn catalog(&mut self) -> Result<Catalog> {
@@ -96,40 +122,7 @@ impl SqliteConnection {
         let filter = range_filter(d, table, &columns[..key_len], range)?;
         let sql =
             format!("SELECT {} FROM {}{filter} ORDER BY {}", select.join(", "), d.table(&table.name), order.join(", "));
-        let width = columns.len();
-        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<Vec<Value>>>>(4);
-        let conn = Arc::clone(&self.conn);
-        tokio::task::spawn_blocking(move || {
-            let guard = lock(&conn);
-            let run = || -> Result<()> {
-                let mut stmt = guard.prepare(&sql)?;
-                let mut rows = stmt.query([])?;
-                let mut batch = Vec::with_capacity(BATCH);
-                while let Some(row) = rows.next()? {
-                    let mut out = Vec::with_capacity(width);
-                    for i in 0..width {
-                        out.push(from_ref(row.get_ref(i)?));
-                    }
-                    batch.push(out);
-                    if batch.len() == BATCH && tx.blocking_send(Ok(std::mem::take(&mut batch))).is_err() {
-                        return Ok(()); // receiver dropped: diff aborted
-                    }
-                }
-                if !batch.is_empty() {
-                    let _ = tx.blocking_send(Ok(batch));
-                }
-                Ok(())
-            };
-            if let Err(e) = run() {
-                let _ = tx.blocking_send(Err(e));
-            }
-        });
-        let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) })
-            .flat_map(|batch| match batch {
-                Ok(rows) => futures_util::stream::iter(rows.into_iter().map(Ok).collect::<Vec<_>>()),
-                Err(e) => futures_util::stream::iter(vec![Err(e)]),
-            });
-        Ok(stream.boxed())
+        Ok(rows_stream(&self.conn, sql, columns.len()))
     }
 
     /// Registers `trueup_fp` with the column rules of this query, so SQLite
@@ -251,6 +244,64 @@ impl SqliteConnection {
         })
         .await
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn rows_stream(conn: &Arc<Mutex<rusqlite::Connection>>, sql: String, width: usize) -> RowStream<'static> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<Vec<Value>>>>(4);
+    let conn = Arc::clone(conn);
+    tokio::task::spawn_blocking(move || {
+        let guard = lock(&conn);
+        let run = || -> Result<()> {
+            let mut stmt = guard.prepare(&sql)?;
+            let mut rows = stmt.query([])?;
+            let mut batch = Vec::with_capacity(BATCH);
+            while let Some(row) = rows.next()? {
+                let mut out = Vec::with_capacity(width);
+                for i in 0..width {
+                    out.push(from_ref(row.get_ref(i)?));
+                }
+                batch.push(out);
+                if batch.len() == BATCH && tx.blocking_send(Ok(std::mem::take(&mut batch))).is_err() {
+                    return Ok(()); // receiver dropped: diff aborted
+                }
+            }
+            if !batch.is_empty() {
+                let _ = tx.blocking_send(Ok(batch));
+            }
+            Ok(())
+        };
+        if let Err(e) = run() {
+            let _ = tx.blocking_send(Err(e));
+        }
+    });
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|item| (item, rx)) })
+        .flat_map(|batch| match batch {
+            Ok(rows) => futures_util::stream::iter(rows.into_iter().map(Ok).collect::<Vec<_>>()),
+            Err(e) => futures_util::stream::iter(vec![Err(e)]),
+        });
+    stream.boxed()
+}
+
+/// In the browser the rows are read in one go: there is no thread to stream from.
+#[cfg(target_family = "wasm")]
+fn rows_stream(conn: &Arc<Mutex<rusqlite::Connection>>, sql: String, width: usize) -> RowStream<'static> {
+    let read = || -> Result<Vec<Result<Vec<Value>>>> {
+        let guard = lock(conn);
+        let mut stmt = guard.prepare(&sql)?;
+        let mut rows = stmt.query([])?;
+        let mut all = Vec::new();
+        while let Some(row) = rows.next()? {
+            let mut out = Vec::with_capacity(width);
+            for i in 0..width {
+                out.push(from_ref(row.get_ref(i)?));
+            }
+            all.push(Ok(out));
+        }
+        Ok(all)
+    };
+    let rows = read().unwrap_or_else(|e| vec![Err(e)]);
+    futures_util::stream::iter(rows).boxed()
 }
 
 fn from_ref(v: ValueRef<'_>) -> Value {

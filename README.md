@@ -23,6 +23,18 @@ Build from the same tag with Rust 1.89 or later and a C toolchain for bundled SQ
 cargo install --locked --git https://github.com/onerkoray/trueup   --tag v0.5.0 trueup-cli
 ```
 
+## In the browser
+
+[`web/`](web/) is trueup compiled to WebAssembly together with SQLite: drop two SQLite databases or CSV files on the page, read the same report the CLI writes, review the SQL plan, and download the patched target. The page has no server side and its Content-Security-Policy forbids network requests, so the files never leave the machine. CSV files become one table (integer columns typed, empty cells `NULL`, the first column or `CSV key columns` as the key); a CSV file can also be compared with a table of a database. The page is published with GitHub Pages by [`pages.yml`](.github/workflows/pages.yml). To run it locally:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release -p trueup-wasm --target wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130   # the version in Cargo.lock
+wasm-bindgen --target web --no-typescript --out-dir web/pkg target/wasm32-unknown-unknown/release/trueup_wasm.wasm
+python3 -m http.server -d web 8000
+```
+
 ## Compare, review, apply, undo
 
 Try the [SQLite quickstart](examples/quickstart/README.md) to create two sample databases locally. For an existing pair, replace the URLs with your own. The first URL is the reference state, and the second is the database that `apply` would change.

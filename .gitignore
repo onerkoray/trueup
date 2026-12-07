@@ -4,3 +4,4 @@
 *.sqlite3
 /plan*.json
 .DS_Store
+/web/pkg/

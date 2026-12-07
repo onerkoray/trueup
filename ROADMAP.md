@@ -44,8 +44,9 @@ Milestones are cut when their exit criteria pass in CI, not by date.
 
 ## v0.5 — browser
 
-- `trueup-core` + SQLite compiled to WebAssembly: drop two `.sqlite` or CSV
-  files on a page, get the diff and the plan, nothing leaves the machine
+- [x] The engine + SQLite compiled to WebAssembly: drop two `.sqlite` or CSV
+  files on a page, get the diff and the plan, apply it and download the
+  patched file; nothing leaves the machine (`web/`, deployed by `pages.yml`)
 
 ## Integrations
 
