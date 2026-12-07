@@ -158,8 +158,11 @@ pub fn normalize(v: Value, rule: &ColumnRule, profile: &Profile) -> Value {
         // value read as `text[]` on one engine and TEXT on another matches.
         Value::Other { text, .. } => normalize(Value::Text(text), rule, profile),
         Value::Bool(b) if profile.bool_as_int => normalize(Value::Int(i128::from(b)), rule, profile),
-        Value::Int(i) if profile.unify_numeric => normalize(Value::Decimal(Decimal::from_i128(i)), rule, profile),
-        Value::Decimal(d) if profile.ignore_decimal_scale || profile.unify_numeric => Value::Decimal(d.trim_scale()),
+        // Scale 0: already in trimmed form.
+        Value::Int(i) if profile.unify_numeric => Value::Decimal(Decimal::from_i128(i)),
+        Value::Decimal(d) if profile.ignore_decimal_scale || profile.unify_numeric => {
+            Value::Decimal(d.into_trimmed_scale())
+        }
         Value::Float(x) => Value::Float(canonical_float(x, profile.float)),
         Value::Time(n) => {
             let p = profile.timestamp_precision.nanos();

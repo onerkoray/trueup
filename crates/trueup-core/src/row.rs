@@ -133,6 +133,14 @@ impl RowComparator {
     pub fn compare(&self, source: &[Value], target: &[Value], coercion_failures: &mut [u64]) -> RowOutcome {
         let mut changed = Vec::new();
         for (i, col) in self.columns.iter().enumerate().skip(self.key_len()) {
+            // Identical raw values prepare identically: one side is enough
+            // to learn whether the value could be read as the comparison type.
+            if source[i] == target[i] {
+                if prepare(&source[i], &col.rule, &self.profile).coercion_failed {
+                    coercion_failures[i] += 1;
+                }
+                continue;
+            }
             let a = prepare(&source[i], &col.rule, &self.profile);
             let b = prepare(&target[i], &col.rule, &self.profile);
             if a.coercion_failed || b.coercion_failed {
