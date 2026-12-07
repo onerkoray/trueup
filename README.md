@@ -72,6 +72,10 @@ over-cautious, never over-confident: a table with a column whose SQL form
 cannot match trueup's comparison exactly (floating point, JSON) streams
 instead, and `--strategy bisect` says which column.
 
+PostgreSQL rows are read with `COPY (SELECT …) TO STDOUT (FORMAT binary)`
+inside the snapshot, which carries less protocol overhead than a result
+set; set `TRUEUP_PG_SCAN=query` to fall back to an ordinary query.
+
 With PostgreSQL, `--jobs N` (default 4) spreads the work over N
 connections per side that all read the same exported snapshot, so a
 parallel comparison is still a comparison of one point in time. Several

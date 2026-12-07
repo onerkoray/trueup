@@ -30,7 +30,7 @@ Milestones are cut when their exit criteria pass in CI, not by date.
   the conformance suite
 - [x] Parallel segment workers sharing one exported snapshot (PostgreSQL)
 - [x] Parallel tables: whole tables spread over the same snapshot-sharing connection pairs
-- PostgreSQL `COPY … (FORMAT binary)` scan path
+- [x] PostgreSQL `COPY … (FORMAT binary)` scan path
 - [x] `--recheck` for live replicas: differing rows read again after a delay
 
 ## v0.4 — workflow
