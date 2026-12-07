@@ -70,6 +70,28 @@ pub struct TableReport {
     /// Column values that concentrate the differences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attribution: Vec<crate::attribution::Slice>,
+    /// `--recheck`: the differing rows read again after a delay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recheck: Option<Recheck>,
+    /// Raw source-side keys of differing rows, waiting for `--recheck`.
+    #[serde(skip)]
+    pub(crate) recheck_keys: Vec<Vec<Value>>,
+}
+
+/// Differing rows read again, outside the snapshot, after a delay. A row
+/// that now agrees was in flight (replication lag, a write between the two
+/// snapshots); one that still differs is a real difference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recheck {
+    pub delay_ms: u64,
+    /// Differing rows read again.
+    pub checked: u64,
+    /// Rows that agree on the second read.
+    pub converged: u64,
+    /// Rows that still differ.
+    pub persisting: u64,
+    /// Differing rows beyond `--recheck-max`, not read again.
+    pub unchecked: u64,
 }
 
 impl TableReport {
@@ -96,12 +118,18 @@ impl TableReport {
             segments: 0,
             rows_streamed: 0,
             attribution: vec![],
+            recheck: None,
+            recheck_keys: vec![],
         }
     }
 
     pub fn differs(&self) -> bool {
         match self.status {
-            TableStatus::Compared => self.only_in_source + self.only_in_target + self.changed > 0,
+            // After a recheck only what still differs counts.
+            TableStatus::Compared => match self.recheck {
+                Some(rc) => rc.persisting + rc.unchecked > 0,
+                None => self.only_in_source + self.only_in_target + self.changed > 0,
+            },
             TableStatus::MissingInSource | TableStatus::MissingInTarget => true,
             TableStatus::Skipped(_) => false,
         }
@@ -264,6 +292,22 @@ impl Report {
                     a.rows
                 );
             }
+            if let Some(rc) = &t.recheck {
+                let _ = writeln!(
+                    s,
+                    "{:<width$}    ↻ recheck after {:.1} s: {} of {} converged (in flight), {} persist{}",
+                    "",
+                    rc.delay_ms as f64 / 1000.0,
+                    rc.converged,
+                    rc.checked,
+                    rc.persisting,
+                    if rc.unchecked > 0 {
+                        format!(", {} not rechecked (--recheck-max)", rc.unchecked)
+                    } else {
+                        String::new()
+                    }
+                );
+            }
             if let Some(note) = &t.strategy_note {
                 let _ = writeln!(s, "{:<width$}    ! streamed: {note}", "");
             }
@@ -352,12 +396,25 @@ impl Report {
                 TableStatus::Skipped(reason) => format!("skipped: {}", md_escape(reason)),
                 TableStatus::MissingInSource => "table missing in source".into(),
                 TableStatus::MissingInTarget => "table missing in target".into(),
-                TableStatus::Compared => r
-                    .column_changes
-                    .iter()
-                    .map(|(c, n)| format!("{} ({n})", code(c, 60)))
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                TableStatus::Compared => {
+                    let mut cell = r
+                        .column_changes
+                        .iter()
+                        .map(|(c, n)| format!("{} ({n})", code(c, 60)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if let Some(rc) = &r.recheck {
+                        let _ = write!(
+                            cell,
+                            "{}recheck: {} of {} converged, {} persist",
+                            if cell.is_empty() { "" } else { "; " },
+                            rc.converged,
+                            rc.checked,
+                            rc.persisting
+                        );
+                    }
+                    cell
+                }
             };
             let via = match r.strategy.as_str() {
                 "bisect" if r.segments == 0 => "row by row".to_owned(),

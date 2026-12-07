@@ -98,6 +98,29 @@ statistically clear (z ≥ 3), so a slice that is simply large is not blamed.
 The whole-table counts are one `GROUP BY` per candidate column, run inside
 each database; `--no-attribution` skips them.
 
+## Live replicas: separate lag from real differences
+
+A replica that is a few seconds behind differs from its primary in the rows
+written during those seconds. `--recheck` waits, then reads every differing
+row again on both sides, in a fresh snapshot, and counts only the rows that
+still differ:
+
+```sh
+trueup diff "$PRIMARY_URL" "$REPLICA_URL" --recheck 30s
+```
+
+```text
+orders     1999870           4           0         126  ok
+         ↻ recheck after 30.0 s: 130 of 130 converged (in flight), 0 persist
+note: 130 differing row(s) agreed when read again after 30.0 s: they were in flight …
+```
+
+The second read fetches only the differing keys (`(key) = (…) OR …`, 200
+per query), so it costs little even on large tables. Up to `--recheck-max`
+rows per table (100 000) are read again; any beyond that still count as
+differences. `--recheck` cannot be combined with `--plan`: a plan built from
+the first read would also rewrite rows that had already caught up.
+
 ## Verify a masked copy
 
 A masked or anonymised copy of production should differ from it in the
