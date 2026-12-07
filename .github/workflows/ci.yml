@@ -83,6 +83,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo +stable test --locked -p trueup-engine --test postgres_e2e -- --nocapture
 
+  sqlserver:
+    name: SQL Server 2022 end-to-end
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Trueup-ci-only1
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Trueup-ci-only1 -Q 'SELECT 1'"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      TRUEUP_TEST_MSSQL: sqlserver://sa:Trueup-ci-only1@localhost:1433
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +stable test --locked -p trueup-engine --test sqlserver_e2e -- --nocapture
+
   mysql-family:
     name: MySQL 8.4 / MariaDB 11.4 end-to-end and cross-engine conformance
     runs-on: ubuntu-latest

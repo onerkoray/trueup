@@ -23,6 +23,7 @@ pub enum Dialect {
     Postgres,
     Sqlite,
     Mysql,
+    SqlServer,
 }
 
 impl Dialect {
@@ -31,6 +32,7 @@ impl Dialect {
             "postgres" => Some(Dialect::Postgres),
             "sqlite" => Some(Dialect::Sqlite),
             "mysql" => Some(Dialect::Mysql),
+            "sqlserver" => Some(Dialect::SqlServer),
             _ => None,
         }
     }
@@ -39,13 +41,16 @@ impl Dialect {
     pub fn ident(self, name: &str) -> String {
         match self {
             Dialect::Mysql => format!("`{}`", name.replace('`', "``")),
+            Dialect::SqlServer => format!("[{}]", name.replace(']', "]]")),
             _ => format!("\"{}\"", name.replace('"', "\"\"")),
         }
     }
 
     pub fn table(self, t: &TableName) -> String {
         match (&t.schema, self) {
-            (Some(s), Dialect::Postgres | Dialect::Mysql) => format!("{}.{}", self.ident(s), self.ident(&t.name)),
+            (Some(s), Dialect::Postgres | Dialect::Mysql | Dialect::SqlServer) => {
+                format!("{}.{}", self.ident(s), self.ident(&t.name))
+            }
             _ => self.ident(&t.name),
         }
     }
@@ -56,6 +61,7 @@ impl Dialect {
             Dialect::Postgres => pg_literal(v, type_name),
             Dialect::Sqlite => sqlite_literal(v),
             Dialect::Mysql => mysql_literal(v),
+            Dialect::SqlServer => sqlserver_literal(v, type_name),
         }
     }
 
@@ -65,6 +71,9 @@ impl Dialect {
             Dialect::Postgres => format!("{column} IS NOT DISTINCT FROM {literal}"),
             Dialect::Sqlite => format!("{column} IS {literal}"),
             Dialect::Mysql => format!("{column} <=> {literal}"),
+            // IS NOT DISTINCT FROM needs SQL Server 2022; this works on 2017+.
+            Dialect::SqlServer if literal == "NULL" => format!("{column} IS NULL"),
+            Dialect::SqlServer => format!("{column} = {literal}"),
         }
     }
 
@@ -77,7 +86,53 @@ impl Dialect {
                 !matches!(base, "json" | "xml" | "point" | "line" | "lseg" | "box" | "path" | "polygon" | "circle")
             }
             Dialect::Sqlite | Dialect::Mysql => true,
+            // Not comparable in SQL Server.
+            Dialect::SqlServer => {
+                !matches!(type_name.to_ascii_lowercase().as_str(), "text" | "ntext" | "image" | "xml")
+            }
         }
+    }
+}
+
+/// Text compared code unit by code unit, case- and accent-sensitive.
+pub const SQLSERVER_BINARY: &str = "Latin1_General_100_BIN2";
+
+/// SQL Server reads at most seven fractional digits (100 ns).
+fn seven_digits(text: &str) -> String {
+    match text.split_once('.') {
+        Some((whole, fraction)) if fraction.len() > 7 => format!("{whole}.{}", &fraction[..7]),
+        _ => text.to_owned(),
+    }
+}
+
+/// SQL Server literal. Text is always `N'…'` (Unicode); temporal values go
+/// through `datetime2(7)`, whose ISO input format does not depend on the
+/// session's language or `DATEFORMAT`.
+fn sqlserver_literal(value: &Value, type_name: &str) -> String {
+    let unicode = |s: &str| format!("N{}", quote(s));
+    match value {
+        Value::Null => "NULL".into(),
+        Value::Bool(b) => u8::from(*b).to_string(),
+        Value::Int(i) => i.to_string(),
+        Value::Decimal(d) => d.to_string(),
+        Value::Float(x) if x.is_finite() => format!("CAST({x:e} AS float)"),
+        // SQL Server has no NaN or infinity; the write fails and rolls back.
+        Value::Float(_) => "CAST(N'NaN' AS float)".into(),
+        Value::Bytes(b) => format!("0x{}", hex::encode(b)),
+        Value::Uuid(_) => format!("CAST({} AS uniqueidentifier)", quote(&value.to_string())),
+        Value::Date(_) => format!("CAST({} AS date)", quote(&value.to_string())),
+        Value::Time(_) => format!("CAST({} AS time(7))", quote(&seven_digits(&value.to_string()))),
+        Value::Timestamp(_) => {
+            let text = seven_digits(&value.to_string().replacen(' ', "T", 1));
+            let base = format!("CAST({} AS datetime2(7))", quote(&text));
+            let t = type_name.to_ascii_lowercase();
+            if t == "datetime" || t == "smalldatetime" { format!("CAST({base} AS {t})") } else { base }
+        }
+        Value::TimestampTz(n) => {
+            let text = seven_digits(&Value::Timestamp(*n).to_string().replacen(' ', "T", 1));
+            format!("CAST({} AS datetimeoffset(7))", quote(&format!("{text}+00:00")))
+        }
+        other => unicode(&other.to_string()),
     }
 }
 
@@ -191,6 +246,10 @@ fn insert(tp: &TablePlan, rows: &[Vec<Value>], d: Dialect) -> Statement {
         }
         sql.push(')');
     }
+    if d == Dialect::SqlServer && tp.columns.iter().any(|c| c.identity_always) {
+        let table = d.table(&tp.table);
+        sql = format!("SET IDENTITY_INSERT {table} ON;\n{sql};\nSET IDENTITY_INSERT {table} OFF");
+    }
     let verify = (d == Dialect::Mysql).then(|| verify_rows(tp, rows.iter().map(Vec::as_slice), d));
     Statement { sql, expected_rows: rows.len() as u64, kind: StepKind::Insert, table: tp.table.clone(), verify }
 }
@@ -208,6 +267,25 @@ fn guard(tp: &TablePlan, old: &[Value], d: Dialect) -> String {
         }
         let mut column = d.ident(&c.name);
         let mut literal = d.literal(v, &c.type_name);
+        if d == Dialect::SqlServer && !matches!(v, Value::Null) {
+            let t = c.type_name.to_ascii_lowercase();
+            // `=` ignores trailing spaces (and, for binary, trailing zero
+            // bytes) and follows the column's collation; the guard must not.
+            if matches!(t.as_str(), "char" | "varchar" | "nchar" | "nvarchar") {
+                column = format!("{column} COLLATE {SQLSERVER_BINARY}");
+            }
+            let name = d.ident(&c.name);
+            match t.as_str() {
+                // Literals are Unicode: compare lengths in UTF-16 bytes.
+                "char" | "varchar" => {
+                    parts.push(format!("DATALENGTH(CAST({name} AS nvarchar(max))) = DATALENGTH({literal})"));
+                }
+                "nchar" | "nvarchar" | "binary" | "varbinary" => {
+                    parts.push(format!("DATALENGTH({name}) = DATALENGTH({literal})"));
+                }
+                _ => {}
+            }
+        }
         if d == Dialect::Mysql {
             match c.type_name.as_str() {
                 "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" | "enum" | "set" | "uuid" => {
@@ -273,8 +351,13 @@ pub fn prologue(plan: &Plan, dialect: Dialect) -> Vec<String> {
             v
         }
         Dialect::Mysql => MYSQL_SESSION.iter().map(|statement| (*statement).to_owned()).collect(),
+        Dialect::SqlServer => SQLSERVER_SESSION.iter().map(|statement| (*statement).to_owned()).collect(),
     }
 }
+
+/// Any error aborts and rolls back the whole transaction; row counts are
+/// reported for every statement.
+pub const SQLSERVER_SESSION: &[&str] = &["SET XACT_ABORT ON", "SET NOCOUNT OFF"];
 
 pub const MYSQL_SESSION: &[&str] = &[
     "SET NAMES utf8mb4",

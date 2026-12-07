@@ -29,12 +29,15 @@ mysql_async.workspace = true
 tempfile.workspace = true
 rusqlite.workspace = true
 tokio-postgres.workspace = true
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 
 [features]
-default = ["postgres", "sqlite", "mysql"]
+default = ["postgres", "sqlite", "mysql", "sqlserver"]
 mysql = ["trueup-connect/mysql"]
 postgres = ["trueup-connect/postgres"]
 sqlite = ["trueup-connect/sqlite"]
+sqlserver = ["trueup-connect/sqlserver"]
 
 [lints]
 workspace = true

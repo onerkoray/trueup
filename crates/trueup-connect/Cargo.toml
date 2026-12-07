@@ -19,23 +19,26 @@ rusqlite = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 rustls-native-certs = { workspace = true, optional = true }
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tokio-postgres = { workspace = true, optional = true }
 tokio-postgres-rustls = { workspace = true, optional = true }
 trueup-core.workspace = true
 trueup-plan.workspace = true
 trueup-sql.workspace = true
 uuid = { workspace = true, optional = true }
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"], optional = true }
+tokio-util = { version = "0.7", features = ["compat"], optional = true }
 serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [features]
-default = ["postgres", "sqlite", "mysql"]
+default = ["postgres", "sqlite", "mysql", "sqlserver"]
 mysql = ["dep:mysql_async"]
 postgres = ["dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:rustls-native-certs", "dep:uuid"]
 sqlite = ["dep:rusqlite"]
+sqlserver = ["dep:tiberius", "dep:tokio-util", "dep:rustls"]
 
 [lints]
 workspace = true

@@ -138,6 +138,14 @@ in MySQL). trueup therefore:
    increasing under trueup's key comparator. A violation aborts the table with
    an explanatory error instead of producing a wrong diff.
 
+SQL Server orders by UTF-16 code unit under `Latin1_General_100_BIN2`
+(non-Unicode columns are widened to `nvarchar` first). That equals UTF-8
+byte order except between characters outside the Basic Multilingual Plane
+and U+E000–U+FFFF; a key mixing the two is caught by the check above.
+`uniqueidentifier` keys are ordered by their text, since the native order
+starts at byte 10. SQL Server has no row-value comparison, so composite
+ranges are expanded (`a > x OR (a = x AND b >= y)`).
+
 Composite keys are supported. Tables without a primary key may name a unique,
 non-null key with `--key`; otherwise they are reported as not comparable.
 

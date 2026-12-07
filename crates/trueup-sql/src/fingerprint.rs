@@ -11,7 +11,7 @@ use trueup_core::normalize::ColumnRule;
 
 use trueup_core::{LogicalType, Profile, Value};
 
-use crate::{Dialect, mysql_text_bytes};
+use crate::{Dialect, SQLSERVER_BINARY, mysql_text_bytes};
 
 /// Name of the SQLite scalar function the connector registers; it runs the
 /// Rust reference implementation inside SQLite.
@@ -73,6 +73,19 @@ fn key_expr(d: Dialect, k: &KeyColumn<'_>) -> String {
         (Dialect::Postgres, LogicalType::Text) => format!("{ident} COLLATE \"C\""),
         (Dialect::Mysql, LogicalType::Text | LogicalType::Uuid) => mysql_text_bytes(&ident),
         (Dialect::Sqlite, LogicalType::Text) => format!("{ident} COLLATE BINARY"),
+        // Code-unit order; non-Unicode columns are widened first so the
+        // order is Unicode's, not the code page's.
+        (Dialect::SqlServer, LogicalType::Text) => {
+            let t = k.type_name.to_ascii_lowercase();
+            if t.starts_with('n') {
+                format!("{ident} COLLATE {SQLSERVER_BINARY}")
+            } else {
+                format!("CAST({ident} AS nvarchar(max)) COLLATE {SQLSERVER_BINARY}")
+            }
+        }
+        // uniqueidentifier sorts bytes 10–15 first; its text sorts like
+        // trueup's byte order.
+        (Dialect::SqlServer, LogicalType::Uuid) => format!("CONVERT(char(36), {ident}) COLLATE {SQLSERVER_BINARY}"),
         _ => ident,
     }
 }
@@ -81,6 +94,7 @@ fn key_literal(d: Dialect, k: &KeyColumn<'_>, v: &Value) -> String {
     let lit = d.literal(v, k.type_name);
     match (d, k.side) {
         (Dialect::Mysql, LogicalType::Text | LogicalType::Uuid) => mysql_text_bytes(&lit),
+        (Dialect::SqlServer, LogicalType::Uuid) => format!("UPPER('{v}')"),
         _ => lit,
     }
 }
@@ -90,6 +104,9 @@ pub fn range_predicate(d: Dialect, keys: &[KeyColumn<'_>], range: &KeyRange) -> 
     let tuple = |parts: Vec<String>| {
         if parts.len() == 1 { parts.into_iter().next().unwrap_or_default() } else { format!("({})", parts.join(", ")) }
     };
+    if d == Dialect::SqlServer {
+        return sqlserver_range(keys, range);
+    }
     let lhs = tuple(keys.iter().map(|k| key_expr(d, k)).collect());
     let bound = |values: &[Value]| tuple(keys.iter().zip(values).map(|(k, v)| key_literal(d, k, v)).collect());
     let mut parts = Vec::new();
@@ -103,6 +120,43 @@ pub fn range_predicate(d: Dialect, keys: &[KeyColumn<'_>], range: &KeyRange) -> 
         // Row-value equality works on every supported engine (SQLite ≥ 3.15);
         // an empty set matches nothing.
         let any = keys.iter().map(|k| format!("{lhs} = {}", bound(k))).collect::<Vec<_>>();
+        parts.push(if any.is_empty() { "1 = 0".to_owned() } else { format!("({})", any.join(" OR ")) });
+    }
+    (!parts.is_empty()).then(|| parts.join(" AND "))
+}
+
+/// SQL Server has no row-value comparison: `(a, b) >= (x, y)` becomes
+/// `a > x OR (a = x AND b >= y)`.
+fn sqlserver_range(keys: &[KeyColumn<'_>], range: &KeyRange) -> Option<String> {
+    let d = Dialect::SqlServer;
+    let cols: Vec<String> = keys.iter().map(|k| key_expr(d, k)).collect();
+    let lits = |values: &[Value]| keys.iter().zip(values).map(|(k, v)| key_literal(d, k, v)).collect::<Vec<_>>();
+    let compare = |values: &[Value], last: &str| {
+        let lits = lits(values);
+        let mut alternatives = Vec::new();
+        for i in 0..cols.len() {
+            let mut terms: Vec<String> = (0..i).map(|j| format!("{} = {}", cols[j], lits[j])).collect();
+            let op = if i + 1 == cols.len() { last } else { &last[..1] };
+            terms.push(format!("{} {op} {}", cols[i], lits[i]));
+            alternatives.push(if terms.len() == 1 { terms.remove(0) } else { format!("({})", terms.join(" AND ")) });
+        }
+        format!("({})", alternatives.join(" OR "))
+    };
+    let mut parts = Vec::new();
+    if let Some(lo) = &range.lo {
+        parts.push(compare(lo, ">="));
+    }
+    if let Some(hi) = &range.hi {
+        parts.push(compare(hi, "<"));
+    }
+    if let Some(set) = &range.keys {
+        let any: Vec<String> = set
+            .iter()
+            .map(|k| {
+                let eq: Vec<String> = cols.iter().zip(lits(k)).map(|(c, l)| format!("{c} = {l}")).collect();
+                format!("({})", eq.join(" AND "))
+            })
+            .collect();
         parts.push(if any.is_empty() { "1 = 0".to_owned() } else { format!("({})", any.join(" OR ")) });
     }
     (!parts.is_empty()).then(|| parts.join(" AND "))
@@ -190,7 +244,7 @@ fn value_expr(d: Dialect, c: &FpColumn<'_>, profile: &Profile) -> Option<String>
                 _ => return None,
             }
         }
-        Dialect::Sqlite => return None,
+        Dialect::Sqlite | Dialect::SqlServer => return None,
     };
     Some(expr)
 }
@@ -278,6 +332,8 @@ pub fn segment_query(
                  LIMIT 18446744073709551615) AS vals) AS fp GROUP BY b"
             )
         }
+        // Not pushed down yet: `supported` is false, so this is unreachable.
+        Dialect::SqlServer => return None,
         Dialect::Sqlite => {
             let args: Vec<String> = columns.iter().map(|c| d.ident(c.name)).collect();
             format!(
@@ -314,6 +370,7 @@ pub fn count_query(d: Dialect, table: &str, keys: &[KeyColumn<'_>], range: &KeyR
         Dialect::Mysql => format!("SELECT CAST(COUNT(*) AS CHAR) FROM {table}{filter}"),
         Dialect::Postgres => format!("SELECT count(*)::text FROM {table}{filter}"),
         Dialect::Sqlite => format!("SELECT CAST(count(*) AS TEXT) FROM {table}{filter}"),
+        Dialect::SqlServer => format!("SELECT CAST(COUNT_BIG(*) AS varchar(20)) FROM {table}{filter}"),
     }
 }
 
@@ -393,5 +450,49 @@ mod tests {
         let q = segment_query(Dialect::Sqlite, "\"t\"", &cols, &keys, &KeyRange::all(), &bounds, &p).expect("q");
         assert!(q.contains("CASE WHEN \"id\" < 10 THEN 0 WHEN \"id\" < 20 THEN 1 ELSE 2 END"), "{q}");
         assert!(q.contains("trueup_fp(\"id\")"));
+    }
+}
+
+#[cfg(test)]
+mod sqlserver_tests {
+    use super::*;
+
+    #[test]
+    fn composite_ranges_are_expanded_without_row_values() {
+        let keys = [
+            KeyColumn { name: "a", side: LogicalType::Text, type_name: "nvarchar" },
+            KeyColumn { name: "b", side: LogicalType::Int, type_name: "int" },
+        ];
+        let range = KeyRange {
+            lo: Some(vec![Value::Text("x".into()), Value::Int(1)]),
+            hi: Some(vec![Value::Text("y".into()), Value::Int(2)]),
+            keys: None,
+        };
+        let a = "[a] COLLATE Latin1_General_100_BIN2";
+        assert_eq!(
+            range_predicate(Dialect::SqlServer, &keys, &range).as_deref(),
+            Some(&*format!("({a} > N'x' OR ({a} = N'x' AND [b] >= 1)) AND ({a} < N'y' OR ({a} = N'y' AND [b] < 2))"))
+        );
+        let points = KeyRange::keys(vec![vec![Value::Text("x".into()), Value::Int(1)]]);
+        assert_eq!(
+            range_predicate(Dialect::SqlServer, &keys, &points).as_deref(),
+            Some(&*format!("(({a} = N'x' AND [b] = 1))"))
+        );
+        let narrow = [KeyColumn { name: "c", side: LogicalType::Text, type_name: "varchar" }];
+        let only = KeyRange { lo: Some(vec![Value::Text("q".into())]), ..KeyRange::default() };
+        assert_eq!(
+            range_predicate(Dialect::SqlServer, &narrow, &only).as_deref(),
+            Some("(CAST([c] AS nvarchar(max)) COLLATE Latin1_General_100_BIN2 >= N'q')")
+        );
+        assert!(!supported(
+            Dialect::SqlServer,
+            &[FpColumn {
+                name: "x",
+                side: LogicalType::Int,
+                type_name: "int",
+                rule: ColumnRule { compare_as: LogicalType::Int, fixed_char: false, is_key: false }
+            }],
+            &Profile::cross_engine()
+        ));
     }
 }

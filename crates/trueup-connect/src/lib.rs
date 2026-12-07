@@ -18,6 +18,8 @@ mod mysql;
 mod postgres;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+#[cfg(feature = "sqlserver")]
+mod sqlserver;
 
 use futures_util::stream::BoxStream;
 use trueup_core::fingerprint::SegmentFingerprint;
@@ -29,7 +31,9 @@ use trueup_sql::{Dialect, Statement, prologue, render_plan};
 /// Errors from engine adapters.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
-    #[error("unsupported connection string {0:?} (expected postgres://…, sqlite://…, mysql://… or mariadb://…)")]
+    #[error(
+        "unsupported connection string {0:?} (expected postgres://…, sqlite://…, mysql://…, mariadb://… or sqlserver://…)"
+    )]
     Url(String),
     #[error("{0}")]
     Unsupported(String),
@@ -72,6 +76,8 @@ pub enum Connection {
     Postgres(postgres::PgConnection),
     #[cfg(feature = "sqlite")]
     Sqlite(sqlite::SqliteConnection),
+    #[cfg(feature = "sqlserver")]
+    SqlServer(Box<sqlserver::SqlServerConnection>),
 }
 
 /// Strips the password from a URL for display, logs and plan files.
@@ -113,6 +119,20 @@ impl Connection {
     /// `mysql://…`, `mariadb://…`, `sqlite://path`, `sqlite::memory:` or
     /// a path ending in `.db`/`.sqlite`.
     pub async fn open(url: &str) -> Result<Self> {
+        #[cfg(any(feature = "postgres", feature = "sqlserver"))]
+        {
+            // tiberius enables rustls' aws-lc-rs provider next to ring;
+            // with both compiled in, rustls has no implicit default. Use
+            // ring everywhere, as the PostgreSQL and MySQL adapters always
+            // have. A provider installed by an embedding program wins.
+            static PROVIDER: std::sync::Once = std::sync::Once::new();
+            // Deprecated only for lacking post-quantum key exchange, which
+            // ring never offered here before either.
+            #[allow(deprecated)]
+            PROVIDER.call_once(|| {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+            });
+        }
         #[cfg(feature = "mysql")]
         if url.starts_with("mysql://") || url.starts_with("mariadb://") {
             return Ok(Connection::Mysql(Box::new(mysql::MysqlConnection::open(url).await?)));
@@ -120,6 +140,10 @@ impl Connection {
         #[cfg(feature = "postgres")]
         if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             return Ok(Connection::Postgres(postgres::PgConnection::open(url).await?));
+        }
+        #[cfg(feature = "sqlserver")]
+        if url.starts_with("sqlserver://") || url.starts_with("mssql://") {
+            return Ok(Connection::SqlServer(Box::new(sqlserver::SqlServerConnection::open(url).await?)));
         }
         #[cfg(feature = "sqlite")]
         if let Some(path) = sqlite::path_from_url(url) {
@@ -136,6 +160,8 @@ impl Connection {
             Connection::Postgres(_) => "postgres",
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(_) => "sqlite",
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(_) => "sqlserver",
         }
     }
 
@@ -147,6 +173,8 @@ impl Connection {
             Connection::Postgres(_) => Dialect::Postgres,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(_) => Dialect::Sqlite,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(_) => Dialect::SqlServer,
         }
     }
 
@@ -159,6 +187,8 @@ impl Connection {
             Connection::Postgres(c) => c.display.clone(),
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.display.clone(),
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.display.clone(),
         }
     }
 
@@ -173,6 +203,8 @@ impl Connection {
             Connection::Postgres(c) => c.catalog(schemas).await,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.catalog().await,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.catalog(schemas).await,
         }
     }
 
@@ -186,6 +218,8 @@ impl Connection {
             Connection::Postgres(c) => c.begin_snapshot().await,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.begin_snapshot().await,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.begin_snapshot().await,
         }
     }
 
@@ -197,6 +231,8 @@ impl Connection {
             Connection::Postgres(c) => c.end_snapshot().await,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.end_snapshot().await,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.end_snapshot().await,
         }
     }
 
@@ -216,6 +252,8 @@ impl Connection {
             Connection::Postgres(c) => c.scan(table, columns, key_len, range).await,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.scan(table, columns, key_len, range).await,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.scan(table, columns, key_len, range).await,
         }
     }
 
@@ -260,6 +298,8 @@ impl Connection {
             Connection::Postgres(c) => c.fingerprints(table, columns, &keys, range, bounds, profile).await?,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.fingerprints(table, columns, &keys, range, bounds, profile).await?,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.fingerprints(table, columns, &keys, range, bounds, profile).await?,
         };
         rows.map(|rows| buckets(rows, bounds.len() + 1)).transpose()
     }
@@ -286,6 +326,8 @@ impl Connection {
             Connection::Postgres(c) => c.count(table, &keys, range).await?,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.count(table, &keys, range).await?,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.count(table, &keys, range).await?,
         };
         text.trim().parse().map_err(|_| ConnectError::Unsupported(format!("unreadable count {text:?}")))
     }
@@ -310,6 +352,8 @@ impl Connection {
             Connection::Postgres(c) => c.value_counts(table, col, limit + 1).await?,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.value_counts(table, col, limit + 1).await?,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.value_counts(table, col, limit + 1).await?,
         };
         Ok((rows.len() <= limit).then_some(rows))
     }
@@ -329,6 +373,8 @@ impl Connection {
             Connection::Postgres(c) => c.boundaries(table, keys, range, step).await,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.boundaries(table, keys, range, step).await,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.boundaries(table, keys, range, step).await,
         }
     }
 
@@ -342,6 +388,8 @@ impl Connection {
             Connection::Postgres(c) => c.execute(prologue, statements).await,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(c) => c.execute(prologue, statements).await,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(c) => c.execute(prologue, statements).await,
         }
     }
 
@@ -362,6 +410,13 @@ impl Connection {
             Connection::Postgres(connection) => connection.execute(&prologue, &statements).await,
             #[cfg(feature = "sqlite")]
             Connection::Sqlite(connection) => connection.execute(&prologue, &statements).await,
+            #[cfg(feature = "sqlserver")]
+            Connection::SqlServer(connection) => {
+                if plan.requires_deferred_constraints {
+                    return Err(ConnectError::Unsupported("SQL Server cannot defer foreign keys".into()));
+                }
+                connection.execute(&prologue, &statements).await
+            }
         }
     }
 }
