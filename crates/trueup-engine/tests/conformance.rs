@@ -350,7 +350,7 @@ async fn check_pair(a: (Engine, &str), b: (Engine, &str), profile: &Profile) {
     edges.push(None);
     let mut total = 0;
     for w in edges.windows(2) {
-        let range = KeyRange { lo: w[0].clone(), hi: w[1].clone() };
+        let range = KeyRange { lo: w[0].clone(), hi: w[1].clone(), keys: None };
         let x = fingerprint(&mut s, &st, &cmp, &range).await;
         let y = fingerprint(&mut t, &tt, &cmp, &range).await;
         assert_eq!(x, y, "{label}: segment {range:?}");

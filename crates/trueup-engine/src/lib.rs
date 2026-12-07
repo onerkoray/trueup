@@ -72,6 +72,12 @@ pub struct DiffOptions {
     /// engines that can share one snapshot between connections (PostgreSQL)
     /// get extra connections; others use one.
     pub jobs: usize,
+    /// After the comparison, wait this long and read every differing row
+    /// again, outside the snapshot; rows that now agree were in flight.
+    /// Incompatible with `plan` (the plan would hold rows that converged).
+    pub recheck: Option<std::time::Duration>,
+    /// Most differing rows per table kept for the recheck.
+    pub recheck_max: usize,
 }
 
 /// Comparison strategy (ARCHITECTURE.md §7).
@@ -101,6 +107,8 @@ impl Default for DiffOptions {
             fanout: 32,
             jobs: 4,
             attribution: true,
+            recheck: None,
+            recheck_max: 100_000,
         }
     }
 }
@@ -176,12 +184,7 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
                 report.tables.push(TableReport::new(s.name.to_string(), TableStatus::MissingInTarget));
                 continue;
             };
-            let key_override = opts
-                .keys
-                .get(&s.name)
-                .or_else(|| opts.keys.get(&TableName::new(None, &s.name.name)))
-                .map(Vec::as_slice);
-            let cmp = match RowComparator::new(s, t, key_override, &opts.profile) {
+            let cmp = match RowComparator::new(s, t, key_override(opts, &s.name), &opts.profile) {
                 Ok(c) => c,
                 Err(e @ (PairError::NoKey | PairError::MissingKeyColumn(_))) => {
                     report.tables.push(TableReport::new(s.name.to_string(), TableStatus::Skipped(e.to_string())));
@@ -203,6 +206,10 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
     let plans = comparison?;
     source_end?;
     target_end?;
+    if let Some(delay) = opts.recheck {
+        tokio::time::sleep(delay).await;
+        recheck(source, target, &source_catalog, &target_catalog, opts, &mut report).await?;
+    }
     if opts.plan && opts.tables.is_empty() {
         for t in &target_catalog.tables {
             if find(&source_catalog, &t.name).is_none() {
@@ -249,6 +256,102 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
     report.elapsed_ms = started.elapsed().as_millis() as u64;
     report.finish();
     Ok(DiffOutcome { report, plan })
+}
+
+fn key_override<'a>(opts: &'a DiffOptions, name: &TableName) -> Option<&'a [String]> {
+    opts.keys.get(name).or_else(|| opts.keys.get(&TableName::new(None, &name.name))).map(Vec::as_slice)
+}
+
+/// Keys read again per query.
+const RECHECK_BATCH: usize = 200;
+
+/// Reads every remembered differing row again, in a fresh snapshot on each
+/// side, and counts the rows that now agree.
+async fn recheck(
+    source: &mut Connection,
+    target: &mut Connection,
+    source_catalog: &Catalog,
+    target_catalog: &Catalog,
+    opts: &DiffOptions,
+    report: &mut Report,
+) -> Result<()> {
+    source.begin_snapshot().await?;
+    if let Err(error) = target.begin_snapshot().await {
+        let _ = source.end_snapshot().await;
+        return Err(error.into());
+    }
+    let result: Result<()> = async {
+        for tr in &mut report.tables {
+            let keys = std::mem::take(&mut tr.recheck_keys);
+            let Some(rc) = tr.recheck.as_mut() else { continue };
+            if keys.is_empty() {
+                continue;
+            }
+            let Some(s) = source_catalog.tables.iter().find(|t| t.name.to_string() == tr.table) else { continue };
+            let Some(t) = find(target_catalog, &s.name) else { continue };
+            let Ok(cmp) = RowComparator::new(s, t, key_override(opts, &s.name), &opts.profile) else { continue };
+            let names = cmp.column_names();
+            for batch in keys.chunks(RECHECK_BATCH) {
+                let range = KeyRange::keys(batch.to_vec());
+                let target_range = align_range(&range, s, t, &cmp);
+                let mut persisting = 0u64;
+                {
+                    let mut ls = source.scan(s, &names, cmp.key_len(), &range).await?;
+                    let mut rs = target.scan(t, &names, cmp.key_len(), &target_range).await?;
+                    let (mut lp, mut rp) = (None, None);
+                    let mut left = next_row(&mut ls, &cmp, &mut lp, &s.name, "source").await?;
+                    let mut right = next_row(&mut rs, &cmp, &mut rp, &t.name, "target").await?;
+                    let mut ignored = vec![0u64; names.len()];
+                    loop {
+                        let ord = match (&left, &right) {
+                            (None, None) => break,
+                            (Some(_), None) => Ordering::Less,
+                            (None, Some(_)) => Ordering::Greater,
+                            (Some((_, a)), Some((_, b))) => cmp.cmp_keys(a, b),
+                        };
+                        match ord {
+                            Ordering::Less => {
+                                persisting += 1;
+                                left = next_row(&mut ls, &cmp, &mut lp, &s.name, "source").await?;
+                            }
+                            Ordering::Greater => {
+                                persisting += 1;
+                                right = next_row(&mut rs, &cmp, &mut rp, &t.name, "target").await?;
+                            }
+                            Ordering::Equal => {
+                                let (lrow, _) = left.take().unwrap_or_default();
+                                let (rrow, _) = right.take().unwrap_or_default();
+                                if !matches!(cmp.compare(&lrow, &rrow, &mut ignored), trueup_core::RowOutcome::Equal) {
+                                    persisting += 1;
+                                }
+                                left = next_row(&mut ls, &cmp, &mut lp, &s.name, "source").await?;
+                                right = next_row(&mut rs, &cmp, &mut rp, &t.name, "target").await?;
+                            }
+                        }
+                    }
+                }
+                let checked = batch.len() as u64;
+                rc.checked += checked;
+                rc.persisting += persisting.min(checked);
+                rc.converged += checked - persisting.min(checked);
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let source_end = source.end_snapshot().await;
+    let target_end = target.end_snapshot().await;
+    result?;
+    source_end?;
+    target_end?;
+    let converged: u64 = report.tables.iter().filter_map(|t| t.recheck).map(|r| r.converged).sum();
+    if converged > 0 {
+        report.notes.push(format!(
+            "{converged} differing row(s) agreed when read again after {:.1} s: they were in flight (replication lag or concurrent writes) and are not counted as differences",
+            opts.recheck.unwrap_or_default().as_secs_f64()
+        ));
+    }
+    Ok(())
 }
 
 /// Opens `opts.jobs - 1` extra connection pairs on the snapshots already
@@ -352,13 +455,29 @@ struct TableDiff<'a> {
     shape: Option<PlanShape>,
     tracker: Option<attribution::Tracker>,
     opts: &'a DiffOptions,
+    /// `(target, source)` tables, to convert target keys for `--recheck`.
+    target_to_source: Option<(Table, Table)>,
+    recheck_overflow: u64,
 }
 
 impl TableDiff<'_> {
+    /// Keeps a differing row's raw source-side key for `--recheck`.
+    fn remember(&mut self, key: &[Value]) {
+        if self.opts.recheck.is_none() {
+            return;
+        }
+        if self.r.recheck_keys.len() < self.opts.recheck_max {
+            self.r.recheck_keys.push(key.to_vec());
+        } else {
+            self.recheck_overflow += 1;
+        }
+    }
+
     fn only_in_source(&mut self, cmp: &RowComparator, row: Vec<Value>, key: Vec<Value>, plan_budget: &mut usize) {
         if let Some(tr) = self.tracker.as_mut() {
             tr.record(cmp, &row);
         }
+        self.remember(&row[..cmp.key_len()]);
         let r = &mut self.r;
         r.source_rows += 1;
         r.only_in_source += 1;
@@ -375,6 +494,14 @@ impl TableDiff<'_> {
     fn only_in_target(&mut self, cmp: &RowComparator, row: Vec<Value>, key: Vec<Value>, plan_budget: &mut usize) {
         if let Some(tr) = self.tracker.as_mut() {
             tr.record(cmp, &row);
+        }
+        if self.opts.recheck.is_some() {
+            // Keys are kept in source terms; convert the target's.
+            let key = self.target_to_source.as_ref().map_or_else(
+                || row[..cmp.key_len()].to_vec(),
+                |(t, s)| align_key(row[..cmp.key_len()].to_vec(), t, s, cmp),
+            );
+            self.remember(&key);
         }
         let r = &mut self.r;
         r.target_rows += 1;
@@ -397,12 +524,16 @@ impl TableDiff<'_> {
         key: Vec<Value>,
         plan_budget: &mut usize,
     ) {
+        let mut changed_key = None;
         let r = &mut self.r;
         r.source_rows += 1;
         r.target_rows += 1;
         match cmp.compare(&lrow, &rrow, &mut self.coercion_failures) {
             trueup_core::RowOutcome::Equal => r.equal += 1,
             trueup_core::RowOutcome::Changed(cols) => {
+                if self.opts.recheck.is_some() {
+                    changed_key = Some(lrow[..cmp.key_len()].to_vec());
+                }
                 if let Some(tr) = self.tracker.as_mut() {
                     tr.record(cmp, &lrow);
                 }
@@ -433,6 +564,9 @@ impl TableDiff<'_> {
                     }
                 }
             }
+        }
+        if let Some(key) = changed_key {
+            self.remember(&key);
         }
     }
 }
@@ -509,7 +643,11 @@ fn align_range(range: &KeyRange, from: &Table, to: &Table, cmp: &RowComparator) 
             })
             .collect()
     };
-    KeyRange { lo: range.lo.as_ref().map(convert), hi: range.hi.as_ref().map(convert) }
+    KeyRange {
+        lo: range.lo.as_ref().map(convert),
+        hi: range.hi.as_ref().map(convert),
+        keys: range.keys.as_ref().map(|keys| keys.iter().map(convert).collect()),
+    }
 }
 
 fn fp_columns<'a>(table: &'a Table, cmp: &RowComparator) -> Option<Vec<FpColumn<'a>>> {
@@ -631,7 +769,7 @@ async fn bisect(
             while a < segments {
                 let b = (a + per_job).min(segments);
                 jobs.push(Job {
-                    range: KeyRange { lo: edges[a].clone(), hi: edges[b].clone() },
+                    range: KeyRange { lo: edges[a].clone(), hi: edges[b].clone(), keys: None },
                     bounds: edges[a + 1..b].iter().flatten().cloned().collect(),
                 });
                 a = b;
@@ -681,7 +819,7 @@ async fn bisect(
                     state.r.target_rows += ft[i].rows;
                 } else {
                     frontier.push(Pending {
-                        range: KeyRange { lo: w[0].clone(), hi: w[1].clone() },
+                        range: KeyRange { lo: w[0].clone(), hi: w[1].clone(), keys: None },
                         source_rows: fs[i].rows,
                         target_rows: ft[i].rows,
                     });
@@ -693,7 +831,7 @@ async fn bisect(
 }
 
 fn align_key(k: Vec<Value>, from: &Table, to: &Table, cmp: &RowComparator) -> Vec<Value> {
-    align_range(&KeyRange { lo: Some(k), hi: None }, from, to, cmp).lo.unwrap_or_default()
+    align_range(&KeyRange { lo: Some(k), ..KeyRange::default() }, from, to, cmp).lo.unwrap_or_default()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -722,6 +860,8 @@ async fn diff_table(
         shape: opts.plan.then(|| PlanShape::new(t, cmp)),
         tracker: opts.attribution.then(|| attribution::Tracker::new(cmp)),
         opts,
+        target_to_source: opts.recheck.map(|_| (t.clone(), s.clone())),
+        recheck_overflow: 0,
     };
     let blocker = match opts.strategy {
         Strategy::Stream => Some("--strategy stream".to_owned()),
@@ -740,7 +880,14 @@ async fn diff_table(
             merge_range(source, target, s, t, cmp, &mut state, &KeyRange::all(), plan_budget).await?;
         }
     }
-    let TableDiff { mut r, names, column_changes, coercion_failures, shape, tracker, .. } = state;
+    let TableDiff { mut r, names, column_changes, coercion_failures, shape, tracker, recheck_overflow, .. } = state;
+    if let Some(delay) = opts.recheck {
+        r.recheck = Some(report::Recheck {
+            delay_ms: delay.as_millis() as u64,
+            unchecked: recheck_overflow,
+            ..report::Recheck::default()
+        });
+    }
     if let Some(tracker) = tracker {
         let table_rows = r.source_rows + r.only_in_target;
         r.attribution = attribution::attribute(source, target, s, t, cmp, tracker, table_rows).await?;

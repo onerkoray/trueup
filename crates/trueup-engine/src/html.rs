@@ -133,8 +133,17 @@ impl Report {
         );
         for r in &self.tables {
             let (class, label) = status(r);
-            let cols: Vec<String> =
+            let mut cols: Vec<String> =
                 r.column_changes.iter().map(|(c, n)| format!("<code>{}</code> {n}", esc(c))).collect();
+            if let Some(rc) = &r.recheck {
+                cols.push(format!(
+                    "recheck after {:.1} s: {} of {} converged, {} persist",
+                    rc.delay_ms as f64 / 1000.0,
+                    rc.converged,
+                    rc.checked,
+                    rc.persisting
+                ));
+            }
             let _ = write!(
                 s,
                 "<tr><td><code>{}</code></td><td class=\"{class}\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td>\

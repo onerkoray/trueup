@@ -28,11 +28,13 @@ pub struct FpColumn<'a> {
     pub rule: ColumnRule,
 }
 
-/// A half-open key range `[lo, hi)`; `None` is unbounded.
+/// A half-open key range `[lo, hi)`; `None` is unbounded. With `keys`,
+/// only rows whose key is one of them (point reads for `--recheck`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeyRange {
     pub lo: Option<Vec<Value>>,
     pub hi: Option<Vec<Value>>,
+    pub keys: Option<Vec<Vec<Value>>>,
 }
 
 impl KeyRange {
@@ -41,7 +43,12 @@ impl KeyRange {
     }
 
     pub fn is_all(&self) -> bool {
-        self.lo.is_none() && self.hi.is_none()
+        self.lo.is_none() && self.hi.is_none() && self.keys.is_none()
+    }
+
+    /// Exactly these keys.
+    pub fn keys(keys: Vec<Vec<Value>>) -> Self {
+        Self { keys: Some(keys), ..Self::default() }
     }
 }
 
@@ -91,6 +98,12 @@ pub fn range_predicate(d: Dialect, keys: &[KeyColumn<'_>], range: &KeyRange) -> 
     }
     if let Some(hi) = &range.hi {
         parts.push(format!("{lhs} < {}", bound(hi)));
+    }
+    if let Some(keys) = &range.keys {
+        // Row-value equality works on every supported engine (SQLite ≥ 3.15);
+        // an empty set matches nothing.
+        let any = keys.iter().map(|k| format!("{lhs} = {}", bound(k))).collect::<Vec<_>>();
+        parts.push(if any.is_empty() { "1 = 0".to_owned() } else { format!("({})", any.join(" OR ")) });
     }
     (!parts.is_empty()).then(|| parts.join(" AND "))
 }
@@ -345,7 +358,7 @@ mod tests {
             KeyColumn { name: "w", side: LogicalType::Text, type_name: "text" },
             KeyColumn { name: "id", side: LogicalType::Int, type_name: "integer" },
         ];
-        let range = KeyRange { lo: Some(vec![Value::Text("a'b".into()), Value::Int(3)]), hi: None };
+        let range = KeyRange { lo: Some(vec![Value::Text("a'b".into()), Value::Int(3)]), ..KeyRange::default() };
         assert_eq!(
             range_predicate(Dialect::Postgres, &keys, &range).as_deref(),
             Some("(\"w\" COLLATE \"C\", \"id\") >= ('a''b'::text, 3::integer)")
@@ -353,6 +366,17 @@ mod tests {
         let my = range_predicate(Dialect::Mysql, &keys, &range).expect("pred");
         assert!(my.starts_with("(CAST(CONVERT(`w` USING utf8mb4) AS BINARY), `id`) >= "));
         assert!(range_predicate(Dialect::Sqlite, &keys, &KeyRange::all()).is_none());
+        let points = KeyRange::keys(vec![
+            vec![Value::Text("a".into()), Value::Int(1)],
+            vec![Value::Text("b".into()), Value::Int(2)],
+        ]);
+        assert_eq!(
+            range_predicate(Dialect::Postgres, &keys, &points).as_deref(),
+            Some(
+                "((\"w\" COLLATE \"C\", \"id\") = ('a'::text, 1::integer) OR (\"w\" COLLATE \"C\", \"id\") = ('b'::text, 2::integer))"
+            )
+        );
+        assert_eq!(range_predicate(Dialect::Sqlite, &keys, &KeyRange::keys(vec![])).as_deref(), Some("1 = 0"));
     }
 
     #[test]

@@ -111,6 +111,15 @@ struct DiffArgs {
     /// fail the run.
     #[arg(long = "expect-changed-columns", value_name = "TABLE.COLUMN,...")]
     expect_changed_columns: Vec<String>,
+    /// Wait this long after the comparison, then read every differing row
+    /// again on both sides (`30s`, `2m`, `500ms`). Rows that now agree were
+    /// in flight, e.g. replication lag on a live replica, and do not count.
+    /// Cannot be combined with --plan.
+    #[arg(long, value_parser = parse_duration, conflicts_with = "plan")]
+    recheck: Option<std::time::Duration>,
+    /// With --recheck: most differing rows per table read again.
+    #[arg(long, default_value_t = 100_000, requires = "recheck")]
+    recheck_max: usize,
     /// With --expect-changed-columns: also fail when an expected column
     /// changed in less than this share of rows (0-1), e.g. 0.99.
     #[arg(long, requires = "expect_changed_columns")]
@@ -277,6 +286,23 @@ fn parse_keys(specs: &[String]) -> Result<HashMap<TableName, Vec<String>>> {
     Ok(keys)
 }
 
+fn parse_duration(text: &str) -> Result<std::time::Duration, String> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let value: f64 = number.parse().map_err(|_| format!("{text:?} is not a duration such as 30s, 2m or 500ms"))?;
+    let seconds = match unit {
+        "ms" => value / 1000.0,
+        "s" | "" => value,
+        "m" => value * 60.0,
+        _ => return Err(format!("{text:?}: use ms, s or m")),
+    };
+    if !(0.0..=3600.0).contains(&seconds) {
+        return Err(format!("{text:?}: between 0 and 60m"));
+    }
+    Ok(std::time::Duration::from_secs_f64(seconds))
+}
+
 async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
     let expectation = if args.expect_changed_columns.is_empty() {
         None
@@ -302,6 +328,8 @@ async fn run_diff(args: DiffArgs) -> Result<ExitCode> {
         segment_rows: args.segment_rows,
         jobs: args.jobs.max(1),
         attribution: !args.no_attribution,
+        recheck: args.recheck,
+        recheck_max: args.recheck_max,
         ..DiffOptions::default()
     };
     let mut source = Connection::open(&args.source).await.context("opening source")?;

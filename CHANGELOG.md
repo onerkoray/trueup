@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **`--recheck` for live replicas.** After the comparison, trueup waits
+  (`--recheck 30s`), then reads every differing row again on both sides in a
+  fresh snapshot. Rows that now agree were in flight (replication lag,
+  concurrent writes) and no longer count; the report shows how many
+  converged and how many persist. Point reads use the key list
+  (`(key) = (…) OR …`), 200 keys per query, on PostgreSQL, MySQL/MariaDB and
+  SQLite. `--recheck-max` caps the rows per table (100 000); rows beyond it
+  still count. Not combinable with `--plan`.
+
 - **Verify masked copies.** `--expect-changed-columns users.email,*.ssn`
   passes only if every difference is a change in those columns: rows added
   or removed, any other changed column, a table not compared, or an expected
