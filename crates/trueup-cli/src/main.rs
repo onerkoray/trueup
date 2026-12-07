@@ -90,7 +90,8 @@ struct DiffArgs {
     /// Bisect: stream a differing range once it has at most this many rows.
     #[arg(long, default_value_t = 10_000)]
     segment_rows: u64,
-    /// Bisect: parallel connections per side (PostgreSQL shares one snapshot
+    /// Parallel connections per side: tables are spread over them, and a
+    /// single bisected table's segments (PostgreSQL shares one snapshot
     /// across them; other engines use 1).
     #[arg(short, long, default_value_t = 4)]
     jobs: usize,

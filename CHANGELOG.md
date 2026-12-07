@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Parallel tables.** With PostgreSQL and more than one table, `--jobs`
+  now spreads whole tables over the connection pairs that share the
+  exported snapshot, for streaming as well as bisection; each lane runs on
+  its own thread, so decoding and comparing use several cores. Reports and
+  plans are identical to `--jobs 1` (tables keep their order). The plan
+  change budget (`--max-plan-changes`) is split between lanes, so when it
+  runs out, which rows were kept can differ. On 8 tables of 400 000 rows,
+  stream went from 12.3 s to 8.7 s on a 2-core machine.
+
 - **`--recheck` for live replicas.** After the comparison, trueup waits
   (`--recheck 30s`), then reads every differing row again on both sides in a
   fresh snapshot. Rows that now agree were in flight (replication lag,

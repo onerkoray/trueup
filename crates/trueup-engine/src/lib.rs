@@ -68,9 +68,11 @@ pub struct DiffOptions {
     pub fanout: u64,
     /// Report which column values concentrate the differences.
     pub attribution: bool,
-    /// `bisect`: parallel connection pairs (including the main pair). Only
-    /// engines that can share one snapshot between connections (PostgreSQL)
-    /// get extra connections; others use one.
+    /// Parallel connection pairs (including the main pair). With several
+    /// tables, whole tables are spread over the pairs; with one table under
+    /// `bisect`, its segments are. Only engines that can share one snapshot
+    /// between connections (PostgreSQL) get extra connections; others use
+    /// one and compare sequentially.
     pub jobs: usize,
     /// After the comparison, wait this long and read every differing row
     /// again, outside the snapshot; rows that now agree were in flight.
@@ -176,31 +178,118 @@ pub async fn diff(source: &mut Connection, target: &mut Connection, opts: &DiffO
         return Err(error.into());
     }
     let mut plan_budget = opts.max_plan_changes;
-    let comparison: Result<_> = async {
-        let mut workers = open_workers(source, target, opts).await?;
-        let mut plans = Vec::new();
-        for s in selected {
-            let Some(t) = find(&target_catalog, &s.name) else {
-                report.tables.push(TableReport::new(s.name.to_string(), TableStatus::MissingInTarget));
-                continue;
-            };
-            let cmp = match RowComparator::new(s, t, key_override(opts, &s.name), &opts.profile) {
-                Ok(c) => c,
-                Err(e @ (PairError::NoKey | PairError::MissingKeyColumn(_))) => {
-                    report.tables.push(TableReport::new(s.name.to_string(), TableStatus::Skipped(e.to_string())));
-                    continue;
-                }
-            };
-            let (table_report, table_plan) =
-                diff_table(source, target, &mut workers, s, t, &cmp, opts, &mut plan_budget).await?;
-            report.tables.push(table_report);
-            if let Some(tp) = table_plan {
-                plans.push(tp);
+    let mut parallel_note: Option<String> = None;
+    // Report slots in selection order; tables to compare point into them.
+    let mut slots: Vec<Option<TableReport>> = Vec::new();
+    let mut jobs: Vec<(usize, &Table, &Table, RowComparator)> = Vec::new();
+    for s in selected {
+        let Some(t) = find(&target_catalog, &s.name) else {
+            slots.push(Some(TableReport::new(s.name.to_string(), TableStatus::MissingInTarget)));
+            continue;
+        };
+        match RowComparator::new(s, t, key_override(opts, &s.name), &opts.profile) {
+            Ok(cmp) => {
+                jobs.push((slots.len(), s, t, cmp));
+                slots.push(None);
+            }
+            Err(e @ (PairError::NoKey | PairError::MissingKeyColumn(_))) => {
+                slots.push(Some(TableReport::new(s.name.to_string(), TableStatus::Skipped(e.to_string()))));
             }
         }
+    }
+    let comparison: Result<_> = async {
+        let mut workers = open_workers(source, target, opts, jobs.len()).await?;
+        let mut plans = Vec::new();
+        if workers.is_empty() || jobs.len() < 2 {
+            for (slot, s, t, cmp) in &jobs {
+                let (table_report, table_plan) =
+                    diff_table(source, target, &mut workers, s, t, cmp, opts, &mut plan_budget).await?;
+                slots[*slot] = Some(table_report);
+                plans.extend(table_plan);
+            }
+            return Ok(plans);
+        }
+        // Parallel tables: every connection pair reads the same snapshot and
+        // takes the next table from a shared queue.
+        let lanes = workers.len() + 1;
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let lane_budget = opts.max_plan_changes.div_ceil(lanes);
+        let pairs = std::iter::once((&mut *source, &mut *target)).chain(workers.iter_mut().map(|(a, b)| (a, b)));
+        let jobs = &jobs;
+        let next = &next;
+        let runs = pairs.map(|(sc, tc)| async move {
+            let mut done = Vec::new();
+            let mut budget = lane_budget;
+            let mut none: Workers = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((slot, s, t, cmp)) = jobs.get(i) else { break };
+                let result = diff_table(sc, tc, &mut none, s, t, cmp, opts, &mut budget).await;
+                let failed = result.is_err();
+                done.push((*slot, result));
+                if failed {
+                    break;
+                }
+            }
+            (done, budget)
+        });
+        let runs: Vec<_> = runs.collect();
+        // On a multi-threaded runtime each lane gets its own OS thread, so
+        // decoding and comparing rows use several cores; otherwise the lanes
+        // interleave on this task.
+        let results = match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| {
+                    std::thread::scope(|scope| {
+                        let threads: Vec<_> = runs
+                            .into_iter()
+                            .map(|run| {
+                                let handle = handle.clone();
+                                scope.spawn(move || handle.block_on(run))
+                            })
+                            .collect();
+                        threads.into_iter().map(|t| t.join().expect("table lane panicked")).collect::<Vec<_>>()
+                    })
+                })
+            }
+            _ => futures_util::future::join_all(runs).await,
+        };
+        let mut exhausted = false;
+        let mut first_error = None;
+        let mut by_slot = Vec::new();
+        for (done, budget) in results {
+            exhausted |= opts.plan && budget == 0;
+            for (slot, result) in done {
+                match result {
+                    Ok(pair) => by_slot.push((slot, pair)),
+                    Err(e) => {
+                        first_error.get_or_insert(e);
+                    }
+                }
+            }
+        }
+        if let Some(e) = first_error {
+            return Err(e);
+        }
+        by_slot.sort_by_key(|(slot, _)| *slot);
+        for (slot, (table_report, table_plan)) in by_slot {
+            slots[slot] = Some(table_report);
+            plans.extend(table_plan);
+        }
+        if exhausted {
+            plan_budget = 0;
+        }
+        parallel_note = Some(format!(
+            "{} tables compared in parallel on {lanes} connection pairs sharing one snapshot",
+            jobs.len()
+        ));
         Ok(plans)
     }
     .await;
+    report.tables.extend(slots.into_iter().flatten());
+    if let Some(note) = parallel_note.take() {
+        report.notes.push(note);
+    }
     let source_end = source.end_snapshot().await;
     let target_end = target.end_snapshot().await;
     let plans = comparison?;
@@ -358,9 +447,16 @@ async fn recheck(
 /// open, where both engines can share a snapshot (otherwise none: running
 /// MySQL/MariaDB or SQLite work on several connections would compare
 /// different points in time).
-async fn open_workers(source: &mut Connection, target: &mut Connection, opts: &DiffOptions) -> Result<Workers> {
-    let extra = opts.jobs.saturating_sub(1);
-    if extra == 0 || opts.strategy == Strategy::Stream {
+async fn open_workers(
+    source: &mut Connection,
+    target: &mut Connection,
+    opts: &DiffOptions,
+    tables: usize,
+) -> Result<Workers> {
+    // Several tables: one pair per table at a time, whatever the strategy.
+    // One table: extra pairs only help bisect.
+    let extra = opts.jobs.saturating_sub(1).min(if tables > 1 { tables - 1 } else { usize::MAX });
+    if extra == 0 || tables == 0 || (tables == 1 && opts.strategy == Strategy::Stream) {
         return Ok(Vec::new());
     }
     let sw = source.workers(extra).await?;

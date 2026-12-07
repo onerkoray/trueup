@@ -72,9 +72,13 @@ over-cautious, never over-confident: a table with a column whose SQL form
 cannot match trueup's comparison exactly (floating point, JSON) streams
 instead, and `--strategy bisect` says which column.
 
-With PostgreSQL, `--jobs N` (default 4) spreads the segment work over N
+With PostgreSQL, `--jobs N` (default 4) spreads the work over N
 connections per side that all read the same exported snapshot, so a
-parallel comparison is still a comparison of one point in time. MySQL,
+parallel comparison is still a comparison of one point in time. Several
+tables are handed out whole, one per connection pair as each frees up, for
+both strategies; a single table under bisection splits its segments
+instead. Reports and plans are identical to `--jobs 1` as long as the plan
+fits `--max-plan-changes`. MySQL,
 MariaDB and SQLite cannot share a snapshot across connections and use one.
 
 On one machine with no network cost, streaming can still be faster; the
