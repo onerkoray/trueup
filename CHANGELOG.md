@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Key lists as IN.** Point reads for a set of single-column keys
+  (`--recheck`, and tools that read rows by key) render `col IN (…)` instead
+  of an OR chain; PostgreSQL plans it as one `= ANY` probe. Composite keys
+  keep the portable OR of row equalities. Measured with Stunt on a
+  16-million-row PostgreSQL database: a 160,000-row subset read in 3.2 s
+  instead of 5.5 s.
 - **Declared column types.** Catalog columns carry `declared_type` when the
   engine records more than the bare type name: MySQL and MariaDB
   `COLUMN_TYPE` (`varchar(80)`, `decimal(24,6)`, `timestamp(6)`; display
