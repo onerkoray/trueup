@@ -29,12 +29,15 @@ pub struct FpColumn<'a> {
 }
 
 /// A half-open key range `[lo, hi)`; `None` is unbounded. With `keys`,
-/// only rows whose key is one of them (point reads for `--recheck`).
+/// only rows whose key is one of them (point reads for `--recheck`). With
+/// `filter`, only rows matching that SQL predicate, written in the
+/// engine's own dialect (for tools that read a slice of a table).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeyRange {
     pub lo: Option<Vec<Value>>,
     pub hi: Option<Vec<Value>>,
     pub keys: Option<Vec<Vec<Value>>>,
+    pub filter: Option<String>,
 }
 
 impl KeyRange {
@@ -43,12 +46,17 @@ impl KeyRange {
     }
 
     pub fn is_all(&self) -> bool {
-        self.lo.is_none() && self.hi.is_none() && self.keys.is_none()
+        self.lo.is_none() && self.hi.is_none() && self.keys.is_none() && self.filter.is_none()
     }
 
     /// Exactly these keys.
     pub fn keys(keys: Vec<Vec<Value>>) -> Self {
         Self { keys: Some(keys), ..Self::default() }
+    }
+
+    /// Only rows matching a SQL predicate in the engine's dialect.
+    pub fn filtered(predicate: impl Into<String>) -> Self {
+        Self { filter: Some(predicate.into()), ..Self::default() }
     }
 }
 
@@ -101,12 +109,22 @@ fn key_literal(d: Dialect, k: &KeyColumn<'_>, v: &Value) -> String {
 
 /// `WHERE` predicate for a range (`None` when unbounded).
 pub fn range_predicate(d: Dialect, keys: &[KeyColumn<'_>], range: &KeyRange) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if d == Dialect::SqlServer {
+        parts.extend(sqlserver_range(keys, range));
+    } else {
+        parts.extend(row_value_range(d, keys, range));
+    }
+    if let Some(filter) = &range.filter {
+        parts.push(format!("({filter})"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" AND "))
+}
+
+fn row_value_range(d: Dialect, keys: &[KeyColumn<'_>], range: &KeyRange) -> Option<String> {
     let tuple = |parts: Vec<String>| {
         if parts.len() == 1 { parts.into_iter().next().unwrap_or_default() } else { format!("({})", parts.join(", ")) }
     };
-    if d == Dialect::SqlServer {
-        return sqlserver_range(keys, range);
-    }
     let lhs = tuple(keys.iter().map(|k| key_expr(d, k)).collect());
     let bound = |values: &[Value]| tuple(keys.iter().zip(values).map(|(k, v)| key_literal(d, k, v)).collect());
     let mut parts = Vec::new();
@@ -502,6 +520,19 @@ mod tests {
     }
 
     #[test]
+    fn filter_joins_the_key_predicate() {
+        let keys = [KeyColumn { name: "id", side: LogicalType::Int, type_name: "integer" }];
+        let only = KeyRange::filtered("country = 'TR' OR vip");
+        assert_eq!(range_predicate(Dialect::Postgres, &keys, &only).as_deref(), Some("(country = 'TR' OR vip)"));
+        assert!(!only.is_all());
+        let both = KeyRange { lo: Some(vec![Value::Int(5)]), ..only };
+        assert_eq!(
+            range_predicate(Dialect::SqlServer, &keys, &both).as_deref(),
+            Some("([id] >= 5) AND (country = 'TR' OR vip)")
+        );
+    }
+
+    #[test]
     fn range_predicates_use_binary_order() {
         let keys = [
             KeyColumn { name: "w", side: LogicalType::Text, type_name: "text" },
@@ -559,6 +590,7 @@ mod sqlserver_tests {
             lo: Some(vec![Value::Text("x".into()), Value::Int(1)]),
             hi: Some(vec![Value::Text("y".into()), Value::Int(2)]),
             keys: None,
+            filter: None,
         };
         let a = "[a] COLLATE Latin1_General_100_BIN2";
         assert_eq!(
