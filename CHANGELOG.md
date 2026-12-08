@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0
 
 - **Key lists as IN.** Point reads for a set of single-column keys
   (`--recheck`, and tools that read rows by key) render `col IN (…)` instead
