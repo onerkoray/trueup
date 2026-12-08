@@ -158,7 +158,8 @@ impl SqlServerConnection {
         }
         let columns = self
             .rows(&format!(
-                "SELECT s.name, t.name, c.name, TYPE_NAME(c.system_type_id), c.is_nullable, c.is_identity, c.is_computed \
+                "SELECT s.name, t.name, c.name, TYPE_NAME(c.system_type_id), c.is_nullable, c.is_identity, c.is_computed, \
+                 CAST(c.max_length AS int), CAST(c.precision AS int), CAST(c.scale AS int) \
                  FROM sys.columns c JOIN sys.tables t ON t.object_id = c.object_id \
                  JOIN sys.schemas s ON s.schema_id = t.schema_id \
                  WHERE t.is_ms_shipped = 0{filter} ORDER BY s.name, t.name, c.column_id"
@@ -179,6 +180,12 @@ impl SqlServerConnection {
                 // IDENTITY needs IDENTITY_INSERT to take explicit values.
                 identity_always: row.get::<bool, _>(5).unwrap_or(false),
                 generated: row.get::<bool, _>(6).unwrap_or(false),
+                declared_type: declared(
+                    &type_name,
+                    row.get::<i32, _>(7).unwrap_or(0),
+                    row.get::<i32, _>(8).unwrap_or(0),
+                    row.get::<i32, _>(9).unwrap_or(0),
+                ),
                 type_name,
             });
         }
@@ -540,6 +547,20 @@ fn decode(cell: &ColumnData<'static>, logical: LogicalType) -> Option<Value> {
         (_, L::TimestampTz) => Value::from_utc(chrono::DateTime::<chrono::Utc>::from_sql(cell).ok()??),
         _ => return None,
     })
+}
+
+/// The declared type from `sys.columns`: lengths in characters for
+/// `nchar`/`nvarchar` (stored as bytes, two per character), `max` for -1,
+/// precision and scale for decimals, fractional digits for times.
+fn declared(type_name: &str, max_length: i32, precision: i32, scale: i32) -> Option<String> {
+    let len = |chars: i32| if max_length == -1 { "max".to_owned() } else { chars.to_string() };
+    match type_name {
+        "nvarchar" | "nchar" => Some(format!("{type_name}({})", len(max_length / 2))),
+        "varchar" | "char" | "varbinary" | "binary" => Some(format!("{type_name}({})", len(max_length))),
+        "decimal" | "numeric" => Some(format!("{type_name}({precision},{scale})")),
+        "datetime2" | "time" | "datetimeoffset" => Some(format!("{type_name}({scale})")),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

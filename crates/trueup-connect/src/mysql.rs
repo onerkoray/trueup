@@ -80,14 +80,14 @@ impl MysqlConnection {
                     Table { name, columns: vec![], primary_key: vec![], foreign_keys: vec![], unique: vec![] },
                 );
             }
-            let columns: Vec<(String, String, String, String, String)> = conn
+            let columns: Vec<(String, String, String, String, String, String)> = conn
                 .exec(
-                    "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, EXTRA
+                    "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, EXTRA, COLUMN_TYPE
                  FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? ORDER BY ORDINAL_POSITION",
                     (schema,),
                 )
                 .await?;
-            for (table, name, type_name, nullable, extra) in columns {
+            for (table, name, type_name, nullable, extra, column_type) in columns {
                 if let Some(table) = tables.get_mut(&TableName::new(Some(schema), &table)) {
                     table.columns.push(Column {
                         name,
@@ -97,6 +97,10 @@ impl MysqlConnection {
                         nullable: nullable == "YES",
                         generated: extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED"),
                         identity_always: false,
+                        // `varchar(80)`, `decimal(10,2)`; MariaDB also spells
+                        // display widths (`int(11)`), which carry nothing.
+                        declared_type: (column_type.contains('(') && !column_type.contains("int("))
+                            .then_some(column_type),
                     });
                 }
             }
