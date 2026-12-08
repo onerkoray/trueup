@@ -125,6 +125,8 @@ impl PgConnection {
                     fixed_char: base == "bpchar",
                     generated: r.get(5),
                     identity_always: r.get(6),
+                    // format_type already spells length and precision.
+                    declared_type: None,
                 });
             }
         }

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Declared column types.** Catalog columns carry `declared_type` when the
+  engine records more than the bare type name: MySQL and MariaDB
+  `COLUMN_TYPE` (`varchar(80)`, `decimal(24,6)`, `timestamp(6)`; display
+  widths such as `bigint(20)` are dropped), SQL Server lengths in characters,
+  `max`, precision and scale. PostgreSQL and SQLite already spell these in
+  `type_name`. Nothing in comparison or SQL rendering reads the field; it is
+  for tools that recreate a schema. Plans and reports omit it when empty, so
+  their JSON is unchanged.
+
 ## v0.6.0
 
 Every roadmap item is in: SQL Server, a browser build, faster PostgreSQL

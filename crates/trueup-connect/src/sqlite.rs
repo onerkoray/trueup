@@ -383,6 +383,8 @@ fn read_catalog(c: &rusqlite::Connection) -> rusqlite::Result<Catalog> {
                 fixed_char: false, // SQLite never pads CHAR(n)
                 generated: hidden == 2 || hidden == 3,
                 identity_always: false,
+                // The declared type is already the type name.
+                declared_type: None,
             });
         }
         pk.sort();

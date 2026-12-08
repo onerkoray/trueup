@@ -300,3 +300,20 @@ async fn mysql_family_and_postgres_round_trip() {
         command(&server, &format!("DROP DATABASE {name}")).await;
     }
 }
+
+#[tokio::test]
+async fn catalog_records_declared_types() {
+    for server in servers() {
+        let (_, url) = database(&server).await;
+        let mut c = Connection::open(&url).await.expect("open");
+        let catalog = c.catalog(&[]).await.expect("catalog");
+        let child = catalog.find(&TableName::new(None, "child")).expect("child");
+        let declared = |name: &str| child.column(name).expect(name).declared_type.clone();
+        assert_eq!(declared("note").as_deref(), Some("varchar(80)"), "{server}");
+        assert_eq!(declared("balance").as_deref(), Some("decimal(24,6)"), "{server}");
+        assert_eq!(declared("updated_at").as_deref(), Some("timestamp(6)"), "{server}");
+        // Display widths (MariaDB's bigint(20)) carry nothing.
+        assert_eq!(declared("id"), None, "{server}");
+        assert_eq!(child.column("note").expect("note").type_name, "varchar", "type_name stays bare");
+    }
+}

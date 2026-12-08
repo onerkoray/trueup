@@ -168,6 +168,7 @@ mod tests {
             fixed_char: false,
             generated: false,
             identity_always: false,
+            declared_type: None,
         }
     }
 

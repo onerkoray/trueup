@@ -240,3 +240,26 @@ async fn sqlserver_bisect_on_request_matches_streaming() {
     assert_eq!(bisect.report.totals, stream.report.totals);
     assert_eq!((t.changed, t.only_in_source), (2, 1));
 }
+
+#[tokio::test]
+async fn catalog_records_declared_types() {
+    let Some(server) = server() else { return };
+    let url = database(
+        &server,
+        false,
+        "CREATE TABLE d (id int PRIMARY KEY, name nvarchar(40), body nvarchar(max), code varchar(10), \
+         amount decimal(10,2), at datetime2(3), raw varbinary(16))",
+    )
+    .await;
+    let mut c = Connection::open(&url).await.expect("open");
+    let catalog = c.catalog(&[]).await.expect("catalog");
+    let d = catalog.tables.iter().find(|t| t.name.name == "d").expect("table d");
+    let declared = |name: &str| d.column(name).expect(name).declared_type.clone();
+    assert_eq!(declared("name").as_deref(), Some("nvarchar(40)"), "characters, not bytes");
+    assert_eq!(declared("body").as_deref(), Some("nvarchar(max)"));
+    assert_eq!(declared("code").as_deref(), Some("varchar(10)"));
+    assert_eq!(declared("amount").as_deref(), Some("decimal(10,2)"));
+    assert_eq!(declared("at").as_deref(), Some("datetime2(3)"));
+    assert_eq!(declared("raw").as_deref(), Some("varbinary(16)"));
+    assert_eq!(declared("id"), None);
+}

@@ -54,6 +54,12 @@ pub struct Column {
     /// `GENERATED ALWAYS AS IDENTITY`: inserts need an override clause.
     #[serde(default)]
     pub identity_always: bool,
+    /// The type as declared, with its length, precision or scale
+    /// (`varchar(80)`, `decimal(10,2)`, `datetime2(3)`), when the engine's
+    /// catalog records more than `type_name` says. Informational: nothing in
+    /// comparison or SQL rendering reads it; tools that recreate a schema do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_type: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
