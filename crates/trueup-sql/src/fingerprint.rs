@@ -134,11 +134,21 @@ fn row_value_range(d: Dialect, keys: &[KeyColumn<'_>], range: &KeyRange) -> Opti
     if let Some(hi) = &range.hi {
         parts.push(format!("{lhs} < {}", bound(hi)));
     }
-    if let Some(keys) = &range.keys {
-        // Row-value equality works on every supported engine (SQLite ≥ 3.15);
-        // an empty set matches nothing.
-        let any = keys.iter().map(|k| format!("{lhs} = {}", bound(k))).collect::<Vec<_>>();
-        parts.push(if any.is_empty() { "1 = 0".to_owned() } else { format!("({})", any.join(" OR ")) });
+    if let Some(set) = &range.keys {
+        // An empty set matches nothing. A single-column key becomes an IN
+        // list, which planners turn into one index probe per value
+        // (PostgreSQL: `= ANY(array)`); a long OR chain is planned term by
+        // term and grows slower than linearly. Row-value IN lists are not
+        // portable (SQLite only takes them from a subquery), so composite
+        // keys keep the OR of row-value equalities, which works everywhere
+        // (SQLite ≥ 3.15).
+        parts.push(if set.is_empty() {
+            "1 = 0".to_owned()
+        } else if keys.len() == 1 {
+            format!("{lhs} IN ({})", set.iter().map(|k| bound(k)).collect::<Vec<_>>().join(", "))
+        } else {
+            format!("({})", set.iter().map(|k| format!("{lhs} = {}", bound(k))).collect::<Vec<_>>().join(" OR "))
+        });
     }
     (!parts.is_empty()).then(|| parts.join(" AND "))
 }
@@ -168,14 +178,21 @@ fn sqlserver_range(keys: &[KeyColumn<'_>], range: &KeyRange) -> Option<String> {
         parts.push(compare(hi, "<"));
     }
     if let Some(set) = &range.keys {
-        let any: Vec<String> = set
-            .iter()
-            .map(|k| {
-                let eq: Vec<String> = cols.iter().zip(lits(k)).map(|(c, l)| format!("{c} = {l}")).collect();
-                format!("({})", eq.join(" AND "))
-            })
-            .collect();
-        parts.push(if any.is_empty() { "1 = 0".to_owned() } else { format!("({})", any.join(" OR ")) });
+        if set.is_empty() {
+            parts.push("1 = 0".to_owned());
+        } else if cols.len() == 1 {
+            let values: Vec<String> = set.iter().map(|k| lits(k).remove(0)).collect();
+            parts.push(format!("{} IN ({})", cols[0], values.join(", ")));
+        } else {
+            let any: Vec<String> = set
+                .iter()
+                .map(|k| {
+                    let eq: Vec<String> = cols.iter().zip(lits(k)).map(|(c, l)| format!("{c} = {l}")).collect();
+                    format!("({})", eq.join(" AND "))
+                })
+                .collect();
+            parts.push(format!("({})", any.join(" OR ")));
+        }
     }
     (!parts.is_empty()).then(|| parts.join(" AND "))
 }
@@ -517,6 +534,27 @@ mod tests {
             assert!(field_expr(Dialect::Postgres, &c, &p).is_none());
             assert!(!supported(Dialect::Sqlite, &[c], &p));
         }
+    }
+
+    #[test]
+    fn key_sets_are_in_lists_for_one_column() {
+        let one = [KeyColumn { name: "id", side: LogicalType::Int, type_name: "integer" }];
+        let set = KeyRange::keys(vec![vec![Value::Int(3)], vec![Value::Int(7)]]);
+        for d in [Dialect::Postgres, Dialect::Mysql, Dialect::Sqlite] {
+            let p = range_predicate(d, &one, &set).expect("predicate");
+            assert!(p.contains(" IN (") && !p.contains(" OR "), "{d:?}: {p}");
+        }
+        assert_eq!(range_predicate(Dialect::SqlServer, &one, &set).as_deref(), Some("[id] IN (3, 7)"));
+        let two = [
+            KeyColumn { name: "a", side: LogicalType::Int, type_name: "integer" },
+            KeyColumn { name: "b", side: LogicalType::Int, type_name: "integer" },
+        ];
+        let pairs = KeyRange::keys(vec![vec![Value::Int(1), Value::Int(2)]]);
+        assert!(
+            range_predicate(Dialect::Postgres, &two, &pairs).expect("predicate").contains(" = "),
+            "composite keys keep row equality"
+        );
+        assert_eq!(range_predicate(Dialect::Postgres, &one, &KeyRange::keys(vec![])).as_deref(), Some("1 = 0"));
     }
 
     #[test]
