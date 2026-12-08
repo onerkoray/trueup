@@ -759,6 +759,7 @@ fn align_range(range: &KeyRange, from: &Table, to: &Table, cmp: &RowComparator) 
         lo: range.lo.as_ref().map(convert),
         hi: range.hi.as_ref().map(convert),
         keys: range.keys.as_ref().map(|keys| keys.iter().map(convert).collect()),
+        filter: range.filter.clone(),
     }
 }
 
@@ -881,7 +882,7 @@ async fn bisect(
             while a < segments {
                 let b = (a + per_job).min(segments);
                 jobs.push(Job {
-                    range: KeyRange { lo: edges[a].clone(), hi: edges[b].clone(), keys: None },
+                    range: KeyRange { lo: edges[a].clone(), hi: edges[b].clone(), keys: None, filter: None },
                     bounds: edges[a + 1..b].iter().flatten().cloned().collect(),
                 });
                 a = b;
@@ -931,7 +932,7 @@ async fn bisect(
                     state.r.target_rows += ft[i].rows;
                 } else {
                     frontier.push(Pending {
-                        range: KeyRange { lo: w[0].clone(), hi: w[1].clone(), keys: None },
+                        range: KeyRange { lo: w[0].clone(), hi: w[1].clone(), keys: None, filter: None },
                         source_rows: fs[i].rows,
                         target_rows: ft[i].rows,
                     });
