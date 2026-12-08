@@ -17,8 +17,13 @@ jobs:
         include:
           - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-          - runner: macos-15
+          # Apple Silicon runners are often out of capacity: a tag build
+          # waited 15 minutes and was cancelled twice. The Intel runner
+          # cross-compiles arm64 with Xcode's SDK; the binary is run on
+          # Apple Silicon by the job below, and by CI on every pull request.
+          - runner: macos-15-intel
             target: aarch64-apple-darwin
+            cross: true
           - runner: macos-15-intel
             target: x86_64-apple-darwin
           - runner: windows-2022
@@ -27,10 +32,19 @@ jobs:
     timeout-minutes: 30
     env:
       TARGET: ${{ matrix.target }}
+      CROSS: ${{ matrix.cross }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Tag matches the crate version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = ($meta.packages | Where-Object name -eq 'trueup-cli').version
+          if ("v$version" -cne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME, crate trueup-cli $version" }
       - name: Build locked release
         shell: pwsh
         run: |
@@ -47,8 +61,16 @@ jobs:
           $output = Join-Path $PWD.Path "target/packages"
           New-Item -ItemType Directory -Force -Path $stage, $output | Out-Null
           $built = Join-Path $PWD.Path "target/$env:TARGET/release/$binary"
-          & $built --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:CROSS -eq 'true') {
+            # Cannot run here; check the architecture instead.
+            $archs = lipo -archs $built
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($archs -cne 'arm64') { throw "Expected an arm64 binary, got $archs" }
+            Write-Host "cross-compiled: $archs"
+          } else {
+            & $built --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           Copy-Item -LiteralPath $built, "LICENSE", "README.md" -Destination $stage
           if ($IsWindows) {
             $archive = Join-Path $output "$name.zip"
@@ -93,3 +115,26 @@ jobs:
             gh release create "$TAG" --repo "$REPO" --verify-tag --generate-notes $prerelease --title "trueup $TAG"
           fi
           gh release upload "$TAG" packages/* --repo "$REPO" --clobber
+
+  apple-silicon:
+    name: Run the arm64 package on Apple Silicon
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: trueup-aarch64-apple-darwin
+          path: packages
+      - name: Checksum, unpack, run
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd packages
+          shasum -a 256 -c trueup-aarch64-apple-darwin.tar.gz.sha256
+          tar -xzf trueup-aarch64-apple-darwin.tar.gz
+          version="$(./trueup-aarch64-apple-darwin/trueup --version)"
+          echo "$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$version" == "trueup ${GITHUB_REF_NAME#v}" ]]
+          fi
