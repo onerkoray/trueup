@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>trueup · reconcile two databases in the browser</title>
+  <meta name="author" content="Koray Öner">
   <meta name="description" content="Compare two SQLite databases or CSV files row by row, review every difference, keep or exclude each fix, and download the patched file. Runs in your browser with WebAssembly; nothing is uploaded.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; frame-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -14,7 +15,7 @@
 <div class="app" id="app">
   <header class="top">
     <a class="brand" href="./" aria-label="trueup, start over">
-      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#29265A"/><path d="M14 19h13m-13 9h18m-18 9h12m-12 9h18" fill="none" stroke="#E8E6FF" stroke-width="3.5" stroke-linecap="round"/><path d="m32 35 7 7 12-16" fill="none" stroke="#A7F3D0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#2b47b5"/><path d="M14 19h13m-13 9h18m-18 9h12m-12 9h18" fill="none" stroke="#E8E6FF" stroke-width="3.5" stroke-linecap="round"/><path d="m32 35 7 7 12-16" fill="none" stroke="#f0b45a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span>trueup</span>
     </a>
     <div class="files" id="files" hidden>
@@ -104,7 +105,7 @@
       </div>
     </section>
   </main>
-  <footer class="foot"><span id="version"></span> · Apache-2.0 · <a href="https://github.com/onerkoray/trueup">CLI and source</a> · No cookies, no network requests: this page's Content-Security-Policy forbids them.</footer>
+  <footer class="foot"><span class="by">Built by <a href="https://korayoner.dev/koray-oner/">Koray Öner</a></span> · <span id="version"></span> · Apache-2.0 · <a href="https://github.com/onerkoray/trueup">CLI and source</a> · No cookies, no network requests: this page's Content-Security-Policy forbids them.</footer>
 </div>
 <div class="toast" id="toast" role="status" hidden></div>
 <script type="module" src="app.js"></script>
