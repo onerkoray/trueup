@@ -1,82 +1,112 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>trueup in the browser: diff two SQLite or CSV files</title>
-  <meta name="description" content="Compare two SQLite databases or CSV files row by row and get a reviewable SQL plan. Runs entirely in your browser with WebAssembly; nothing is uploaded.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>trueup · reconcile two databases in the browser</title>
+  <meta name="description" content="Compare two SQLite databases or CSV files row by row, review every difference, keep or exclude each fix, and download the patched file. Runs in your browser with WebAssembly; nothing is uploaded.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; frame-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script>
 </head>
 <body>
-<header>
-  <h1>trueup <span>in the browser</span></h1>
-  <p>Drop two <strong>SQLite</strong> databases or <strong>CSV</strong> files. trueup matches rows by key, shows what differs, and writes the SQL that brings the target in line with the source. Everything runs here, in WebAssembly: <strong>the files never leave this machine</strong>.</p>
-</header>
-
-<main>
-  <section class="inputs">
-    <label class="drop" id="drop-source" tabindex="0">
-      <span class="role">Source</span>
-      <span class="hint">the version that is right</span>
-      <span class="file" id="name-source">Drop a .sqlite, .db or .csv file, or click</span>
-      <input type="file" id="file-source" accept=".sqlite,.sqlite3,.db,.csv,.tsv">
-    </label>
-    <label class="drop" id="drop-target" tabindex="0">
-      <span class="role">Target</span>
-      <span class="hint">the version to bring in line</span>
-      <span class="file" id="name-target">Drop a .sqlite, .db or .csv file, or click</span>
-      <input type="file" id="file-target" accept=".sqlite,.sqlite3,.db,.csv,.tsv">
-    </label>
-  </section>
-
-  <details class="options">
-    <summary>Options</summary>
-    <div class="grid">
+<div class="app" id="app">
+  <header class="top">
+    <a class="brand" href="./" aria-label="trueup, start over">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#29265A"/><path d="M14 19h13m-13 9h18m-18 9h12m-12 9h18" fill="none" stroke="#E8E6FF" stroke-width="3.5" stroke-linecap="round"/><path d="m32 35 7 7 12-16" fill="none" stroke="#A7F3D0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>trueup</span>
+    </a>
+    <div class="files" id="files" hidden>
+      <span class="chip" id="chip-source" title="Source: the version that is right"><b>Source</b><span id="chip-source-name"></span></span>
+      <button class="iconbtn" id="swap" title="Swap source and target" aria-label="Swap source and target"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h11l-3-3M14 11H3l3 3"/></svg></button>
+      <span class="chip" id="chip-target" title="Target: the version to bring in line"><b>Target</b><span id="chip-target-name"></span></span>
+    </div>
+    <div class="spacer"></div>
+    <button class="btn" id="opt-btn" aria-expanded="false" aria-controls="options"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4h7M12 4h2M2 12h2M7 12h7"/><circle cx="10.5" cy="4" r="1.6"/><circle cx="5.5" cy="12" r="1.6"/></svg><span>Options</span></button>
+    <button class="btn primary" id="compare" disabled>Compare</button>
+    <button class="iconbtn" id="theme" aria-label="Switch between dark and light theme" title="Switch theme"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg></button>
+    <a class="iconbtn" href="https://github.com/onerkoray/trueup" aria-label="trueup on GitHub" title="Source and CLI"><svg viewBox="0 0 16 16" fill="currentColor"><path d="M8 .7a7.3 7.3 0 0 0-2.3 14.2c.4.1.5-.2.5-.4v-1.3c-2 .4-2.5-.9-2.5-.9-.3-.9-.8-1.1-.8-1.1-.7-.4 0-.4 0-.4.7 0 1.1.8 1.1.8.6 1.1 1.7.8 2.1.6 0-.5.2-.8.4-1-1.6-.2-3.3-.8-3.3-3.6 0-.8.3-1.4.8-1.9-.1-.2-.3-1 .1-2 0 0 .6-.2 2 .7a6.9 6.9 0 0 1 3.7 0c1.4-.9 2-.7 2-.7.4 1 .2 1.8.1 2 .5.5.8 1.1.8 1.9 0 2.8-1.7 3.4-3.3 3.6.3.2.5.7.5 1.4v2.1c0 .2.1.5.5.4A7.3 7.3 0 0 0 8 .7z"/></svg></a>
+    <div class="options" id="options" hidden>
       <label>Profile
         <select id="profile">
-          <option value="cross-engine">cross-engine (µs timestamps, 15-digit floats, decimal scale ignored)</option>
-          <option value="strict">strict (bit-exact)</option>
+          <option value="cross-engine">cross-engine: µs timestamps, 15-digit floats, decimal scale ignored</option>
+          <option value="strict">strict: bit-exact</option>
         </select>
       </label>
       <label>CSV key columns <input id="csv-key" placeholder="first column" spellcheck="false"></label>
       <label>CSV table name <input id="csv-table" placeholder="data" spellcheck="false"></label>
-      <label>Only tables <input id="tables" placeholder="all" spellcheck="false"></label>
-      <label class="check"><input type="checkbox" id="ignore-case"> ignore case in text</label>
-      <label class="check"><input type="checkbox" id="empty-null"> empty text equals NULL</label>
-      <label class="check"><input type="checkbox" id="park"> plan unique-value swaps through a temporary value</label>
+      <label>Only these tables <input id="tables" placeholder="all tables" spellcheck="false"></label>
+      <label class="check"><input type="checkbox" id="ignore-case"> Ignore case in text</label>
+      <label class="check"><input type="checkbox" id="empty-null"> Treat empty text as NULL</label>
+      <label class="check"><input type="checkbox" id="park"> Plan unique-value swaps through a temporary value</label>
     </div>
-  </details>
+  </header>
 
-  <div class="actions">
-    <button id="compare" disabled>Compare</button>
-    <button id="example" class="secondary">Try an example</button>
-    <span id="status" role="status"></span>
-  </div>
+  <main id="main">
+    <section class="start" id="start">
+      <h1>Reconcile two databases, row by row.</h1>
+      <p>Drop two <b>SQLite</b> databases or <b>CSV</b> files. trueup matches rows by key, shows every difference, and plans the SQL that brings the target in line with the source. Keep or exclude each fix, then download the patched file. It all runs here in WebAssembly: <b>the files never leave this machine.</b></p>
+      <div class="drops">
+        <label class="drop" id="drop-source" tabindex="0">
+          <span class="role"><i class="glyph">S</i>Source</span><span class="hint">the version that is right</span>
+          <span class="file" id="name-source">Drop a .sqlite, .db or .csv file, or choose one</span>
+          <input type="file" id="file-source" accept=".sqlite,.sqlite3,.db,.csv,.tsv">
+        </label>
+        <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+        <label class="drop" id="drop-target" tabindex="0">
+          <span class="role"><i class="glyph">T</i>Target</span><span class="hint">the version to bring in line</span>
+          <span class="file" id="name-target">Drop a .sqlite, .db or .csv file, or choose one</span>
+          <input type="file" id="file-target" accept=".sqlite,.sqlite3,.db,.csv,.tsv">
+        </label>
+      </div>
+      <div class="start-actions"><button class="btn primary big" id="compare2" disabled>Compare</button><button class="btn big" id="example">Try an example</button><span id="status" role="status"></span></div>
+      <ul class="facts">
+        <li><b>Row-level, typed comparison.</b> Matches rows by primary key or chosen CSV key; compares values by type, not by text.</li>
+        <li><b>Guarded plans.</b> Every update and delete must hit exactly the row it saw, or nothing is applied.</li>
+        <li><b>Same engine as the CLI.</b> For PostgreSQL, MySQL, MariaDB and SQL Server, use the <a href="https://github.com/onerkoray/trueup">trueup CLI</a>.</li>
+      </ul>
+    </section>
 
-  <section id="result" hidden>
-    <div class="summary" id="summary"></div>
-    <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="report" aria-selected="true">Report</button>
-      <button role="tab" data-tab="sql" aria-selected="false">SQL plan</button>
-      <button role="tab" data-tab="text" aria-selected="false">Text</button>
-    </nav>
-    <div class="tab" id="tab-report"><iframe id="report" title="trueup report" sandbox></iframe></div>
-    <div class="tab" id="tab-sql" hidden><pre id="sql"></pre></div>
-    <div class="tab" id="tab-text" hidden><pre id="text"></pre></div>
-    <div class="downloads">
-      <button id="dl-html" class="secondary">report.html</button>
-      <button id="dl-json" class="secondary">report.json</button>
-      <button id="dl-plan" class="secondary">plan.json</button>
-      <button id="dl-sql" class="secondary">plan.sql</button>
-      <button id="apply">Apply to target and download</button>
-    </div>
-  </section>
-</main>
-
-<footer>
-  <p>The same engine as the <a href="https://github.com/onerkoray/trueup">trueup CLI</a>, compiled to WebAssembly with SQLite. Plans are guarded: every update and delete must hit exactly the row it saw, or nothing is applied. For PostgreSQL, MySQL, MariaDB and SQL Server, use the CLI. <span id="version"></span></p>
-</footer>
+    <section class="work" id="work" hidden>
+      <div class="kpis" id="kpis"></div>
+      <div class="panes">
+        <nav class="tables" id="tables-nav" aria-label="Tables"></nav>
+        <div class="center">
+          <div class="tabs" role="tablist">
+            <button role="tab" data-tab="diff" aria-selected="true">Differences</button>
+            <button role="tab" data-tab="sql" aria-selected="false">SQL plan</button>
+            <button role="tab" data-tab="report" aria-selected="false">Report</button>
+            <button role="tab" data-tab="log" aria-selected="false">Decisions <span class="count" id="log-count">0</span></button>
+            <span class="spacer"></span>
+            <div class="downloads">
+              <button class="btn" id="dl-plan" title="The plan with your exclusions, as a new verified plan">plan.json</button>
+              <button class="btn" id="dl-sql">plan.sql</button>
+              <button class="btn" id="dl-report">report.json</button>
+              <button class="btn primary" id="apply">Apply and download</button>
+            </div>
+          </div>
+          <div class="tab" id="tab-diff">
+            <div class="filters">
+              <div class="pills" id="pills"></div>
+              <label class="search"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><input id="q" placeholder="Filter by key or value" spellcheck="false" aria-label="Filter rows"></label>
+              <button class="iconbtn" id="keys" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button>
+            </div>
+            <div class="grid-head" id="grid-head"></div>
+            <div class="rows" id="rows" tabindex="0" role="grid" aria-label="Differences"><div class="rows-body" id="rows-body"></div></div>
+          </div>
+          <div class="tab" id="tab-sql" hidden><pre id="sql"></pre></div>
+          <div class="tab" id="tab-report" hidden><iframe id="report" title="trueup report" sandbox></iframe></div>
+          <div class="tab" id="tab-log" hidden><ol class="log" id="log"></ol></div>
+          <div class="selbar" id="selbar" hidden></div>
+        </div>
+        <aside class="drawer" id="drawer" hidden aria-label="Row details"></aside>
+      </div>
+    </section>
+  </main>
+  <footer class="foot"><span id="version"></span> · Apache-2.0 · <a href="https://github.com/onerkoray/trueup">CLI and source</a> · No cookies, no network requests: this page's Content-Security-Policy forbids them.</footer>
+</div>
+<div class="toast" id="toast" role="status" hidden></div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

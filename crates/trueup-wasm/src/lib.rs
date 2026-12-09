@@ -232,6 +232,58 @@ pub async fn apply(target: Input<'_>, plan_json: &str, options: &Options) -> Res
     Ok(Applied { file, statements: report.statements, rows: report.rows })
 }
 
+/// The SQLite script for a plan given as JSON.
+pub fn plan_sql(plan_json: &str) -> Result<String, String> {
+    let plan = Plan::from_json(plan_json).map_err(|e| format!("plan: {e}"))?;
+    Ok(render_script(&plan, Dialect::Sqlite))
+}
+
+/// Which planned rows to keep, per table, by position in the plan's lists.
+#[derive(Debug, Default, Deserialize)]
+pub struct Keep {
+    pub table: String,
+    #[serde(default)]
+    pub inserts: Vec<usize>,
+    #[serde(default)]
+    pub updates: Vec<usize>,
+    #[serde(default)]
+    pub deletes: Vec<usize>,
+}
+
+/// A verified plan narrowed to the rows in `keep`, re-hashed as a new plan.
+/// Tables not named in `keep` lose all their rows.
+pub fn narrow_plan(plan_json: &str, keep_json: &str) -> Result<String, String> {
+    use std::collections::BTreeSet;
+    use trueup_plan::RowKind;
+    let mut plan = Plan::from_json(plan_json).map_err(|e| format!("plan: {e}"))?;
+    let keep: Vec<Keep> = serde_json::from_str(keep_json).map_err(|e| format!("keep: {e}"))?;
+    let sets: Vec<Option<[BTreeSet<usize>; 3]>> = plan
+        .tables
+        .iter()
+        .map(|t| {
+            keep.iter().find(|k| k.table == t.table.to_string() || k.table == t.table.name).map(|k| {
+                [
+                    k.inserts.iter().copied().collect(),
+                    k.updates.iter().copied().collect(),
+                    k.deletes.iter().copied().collect(),
+                ]
+            })
+        })
+        .collect();
+    plan.narrow(&|t, kind, i| {
+        sets[t].as_ref().is_some_and(|s| {
+            s[match kind {
+                RowKind::Insert => 0,
+                RowKind::Update => 1,
+                RowKind::Delete => 2,
+            }]
+            .contains(&i)
+        })
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(plan.to_json())
+}
+
 /// The CSV table back as CSV, in key order, with the original header.
 fn export_csv(bytes: &[u8], target: &Input<'_>, options: &Options) -> Result<Vec<u8>, String> {
     let mut db = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -309,6 +361,20 @@ mod js {
         })
     }
 
+    /// `planSql(planJson)`: the SQLite script for a plan, for example one
+    /// the page narrowed to the rows the user kept.
+    #[wasm_bindgen(js_name = planSql)]
+    pub fn plan_sql(plan_json: String) -> Result<String, JsValue> {
+        super::plan_sql(&plan_json).map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// `narrowPlan(planJson, keepJson)`: the plan with only the kept rows,
+    /// as a new verified plan file.
+    #[wasm_bindgen(js_name = narrowPlan)]
+    pub fn narrow_plan(plan_json: String, keep_json: String) -> Result<String, JsValue> {
+        super::narrow_plan(&plan_json, &keep_json).map_err(|e| JsValue::from_str(&e))
+    }
+
     /// The trueup version compiled into this module.
     #[wasm_bindgen]
     pub fn version() -> String {
@@ -348,6 +414,32 @@ mod tests {
             .await
             .expect("re-diff");
         assert!(!again.differs, "{}", again.text);
+    }
+
+    #[tokio::test]
+    async fn a_narrowed_plan_applies_only_the_kept_rows() {
+        let (sn, sb) = csv("new.csv", "id,name,qty\n1,Ankara,10\n2,İzmir,\n4,Van,7\n");
+        let (tn, tb) = csv("old.csv", "id,name,qty\n1,Ankara,10\n2,izmir,3\n3,Kars,1\n");
+        let options = Options::default();
+        let out =
+            compare(Input { name: &sn, bytes: &sb }, Input { name: &tn, bytes: &tb }, &options).await.expect("diff");
+        // Keep the insert, drop the update and the delete, as the page does when rows are excluded.
+        let full = serde_json::to_string(&out.plan.expect("plan")).expect("json");
+        let json = narrow_plan(&full, r#"[{"table":"data","inserts":[0]}]"#).expect("narrow");
+        // Editing a plan by hand is still refused.
+        let mut edited: serde_json::Value = serde_json::from_str(&full).expect("json");
+        edited["tables"][0]["deletes"] = serde_json::json!([]);
+        assert!(plan_sql(&edited.to_string()).is_err());
+        let sql = plan_sql(&json).expect("sql");
+        assert!(sql.contains("INSERT INTO \"data\""), "{sql}");
+        assert!(!sql.contains("UPDATE \"") && !sql.contains("DELETE FROM"), "{sql}");
+        let applied = apply(Input { name: &tn, bytes: &tb }, &json, &options).await.expect("apply");
+        assert_eq!(applied.rows, 1);
+        assert_eq!(
+            String::from_utf8(applied.file).expect("utf8"),
+            "id,name,qty\n1,Ankara,10\n2,izmir,3\n3,Kars,1\n4,Van,7\n"
+        );
+        assert!(plan_sql("{").is_err());
     }
 
     #[tokio::test]
