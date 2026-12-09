@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.0
 
 - **A review workspace in the browser.** The page at trueup.korayoner.dev
   now lists every planned row, not only the report's samples: counts of
