@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **A review workspace in the browser.** The page at trueup.korayoner.dev
+  now lists every planned row, not only the report's samples: counts of
+  matched, missing (insert), extra (delete) and changed (update) rows;
+  tables with their difference counts; filters by kind and by changed
+  column; search by key or value; a side-by-side view of a row with the
+  exact statement the plan runs for it; and keyboard triage (↑ ↓, Enter, X,
+  Space, `/`). Rows can be excluded from the plan one by one or in bulk;
+  each decision is logged and can be undone, and the plan, its SQL and the
+  patched file follow the decisions. Light and dark themes; Inter and
+  JetBrains Mono are served with the page.
+- **`Plan::narrow`.** Keeps a chosen subset of a plan's row changes,
+  orders the steps again and re-seals the hash, so the narrowed plan loads
+  and applies like any other. Plans that park unique swaps are refused,
+  since dropping one half of a swap would break the other. The WebAssembly
+  build exposes it as `narrowPlan`, and `planSql` renders a plan as SQLite
+  SQL.
+
 ## v0.7.0
 
 - **Key lists as IN.** Point reads for a set of single-column keys

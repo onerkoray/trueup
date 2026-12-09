@@ -163,6 +163,14 @@ pub struct Plan {
     pub hash: String,
 }
 
+/// The three kinds of planned row change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Insert,
+    Update,
+    Delete,
+}
+
 /// Summary counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanStats {
@@ -272,6 +280,41 @@ impl Plan {
         }
         plan.seal();
         Ok(plan)
+    }
+
+    /// Keeps only the planned rows `keep(table, kind, position)` accepts,
+    /// orders the remainder again and re-seals: the result is a new plan,
+    /// not an edited one. Plans that park unique swaps are refused, because
+    /// a parked swap only works when all of its updates stay together.
+    pub fn narrow(&mut self, keep: &dyn Fn(usize, RowKind, usize) -> bool) -> Result<(), PlanError> {
+        if self.parked > 0 {
+            return Err(PlanError::RowCycle(
+                "this plan parks unique swaps; it cannot be narrowed without breaking them".into(),
+            ));
+        }
+        for (t, tp) in self.tables.iter_mut().enumerate() {
+            let mut i = 0;
+            tp.inserts.retain(|_| {
+                let k = keep(t, RowKind::Insert, i);
+                i += 1;
+                k
+            });
+            let mut i = 0;
+            tp.updates.retain(|_| {
+                let k = keep(t, RowKind::Update, i);
+                i += 1;
+                k
+            });
+            let mut i = 0;
+            tp.deletes.retain(|_| {
+                let k = keep(t, RowKind::Delete, i);
+                i += 1;
+                k
+            });
+        }
+        self.order().map_err(|stall| PlanError::RowCycle(stall.message))?;
+        self.seal();
+        Ok(())
     }
 
     /// Computes `steps` at row level (see `order.rs`).
