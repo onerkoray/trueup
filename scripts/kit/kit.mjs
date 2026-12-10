@@ -129,7 +129,10 @@ export function render(dir) {
   html = html.replace(/<html lang="[^"]*"/, `<html lang="${c.lang}"`);
   for (const k of ["head", "brand", "foot"]) html = replace(html, k, r[k], file);
   const css = readFileSync(join(HERE, "kit.css"), "utf8");
-  return { "index.html": html, "kit.css": css, "favicon.svg": faviconSvg(c) };
+  const out = { "index.html": html, "kit.css": css, "favicon.svg": faviconSvg(c) };
+  // The same logo for the repository's README (kit.json "logo", relative to DIR).
+  if (c.logo) out[c.logo] = faviconSvg(c).replace("<svg ", `<svg role="img" aria-label="${esc(c.name)}" `);
+  return out;
 }
 
 const REQUIRED = ["favicon.ico", "favicon-96.png", "apple-touch-icon.png", "og.png",
