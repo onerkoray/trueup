@@ -1,0 +1,11 @@
+{
+  "id": "trueup",
+  "title": "trueup · reconcile two databases in the browser",
+  "description": "Compare two SQLite databases or CSV files row by row, review every difference, keep or exclude each fix, and download the patched file. Runs in your browser with WebAssembly; nothing is uploaded.",
+  "tagline": "compare two databases, keep the fixes you choose",
+  "note": "<span id=\"version\"></span> · No cookies, no network requests: this page’s Content-Security-Policy forbids them.",
+  "repo": "onerkoray/trueup",
+  "licence": "Apache-2.0",
+  "logo": "../brand/logo.svg",
+  "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; frame-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+}

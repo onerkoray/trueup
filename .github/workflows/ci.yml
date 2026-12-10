@@ -186,3 +186,15 @@ jobs:
           TRUEUP_TEST_MARIADB: mariadb://root:trueup-ci-only@127.0.0.1:${{ job.services.mariadb.ports['3306'] }}
           TRUEUP_TEST_PG: postgres://postgres:trueup-ci-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}
           TRUEUP_TEST_MSSQL: sqlserver://sa:Trueup-ci-only1@127.0.0.1:${{ job.services.mssql.ports['1433'] }}
+
+  site-kit:
+    name: Site kit is current
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Head, logo, footer, favicon and kit.css come from the korayoner.dev
+      # site kit (scripts/kit/); this fails if the page no longer matches it.
+      - run: node scripts/kit/kit.mjs check web
