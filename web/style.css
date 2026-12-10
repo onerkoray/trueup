@@ -44,7 +44,7 @@ button, input, select { font: inherit; color: inherit; }
 .spacer { flex: 1; }
 kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--raise); }
 
-.app { display: grid; grid-template-rows: 52px minmax(0, 1fr) auto; height: 100vh; }
+.app { display: grid; grid-template-rows: 56px minmax(0, 1fr) auto; height: 100vh; }
 .top { position: relative; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--line); background: var(--bg); }
 .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; font-weight: 650; font-size: 15px; letter-spacing: -.01em; }
 .brand svg { width: 24px; height: 24px; border-radius: 6px; }
@@ -197,16 +197,13 @@ pre.rowsql { margin: 0; padding: 10px 12px; border: 1px solid var(--line); borde
 .keysheet h3 { margin: 0 0 10px; font-size: 14px; }
 .keysheet dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; margin: 0; font-size: 13px; }
 .keysheet dd { margin: 0; color: var(--muted); }
-.foot { padding: 8px 14px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--faint); }
-.foot a { color: var(--muted); }
-.foot .by { color: var(--muted); }
 
 @media (max-width: 1200px) {
   .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .drawer { position: fixed; right: 0; top: 52px; bottom: 0; width: min(440px, 100vw); z-index: 20; box-shadow: -20px 0 60px -20px rgba(0,0,0,.5); }
+  .drawer { position: fixed; right: 0; top: 56px; bottom: 0; width: min(440px, 100vw); z-index: 20; box-shadow: -20px 0 60px -20px rgba(0,0,0,.5); }
 }
 @media (max-width: 800px) {
-  .app { height: auto; min-height: 100vh; min-height: 100dvh; grid-template-rows: 52px auto auto; }
+  .app { height: auto; min-height: 100vh; min-height: 100dvh; grid-template-rows: 56px auto auto; }
   main { overflow: visible; }
   .work { height: auto; }
   .panes { min-height: 0; }

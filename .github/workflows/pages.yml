@@ -36,7 +36,7 @@ jobs:
           node-version: 22
       - run: node web/smoke.mjs
       - name: Site files only
-        run: mkdir site && cp -r web/index.html web/app.js web/style.css web/theme.js web/fonts web/pkg site/
+        run: mkdir site && cp -r web/index.html web/kit.css web/favicon.svg web/favicon.ico web/favicon-96.png web/apple-touch-icon.png web/og.png web/app.js web/style.css web/theme.js web/fonts web/pkg site/
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
