@@ -6,6 +6,7 @@
 **Compare databases row by row, review the SQL that closes the gap, and undo the changes with an inverse plan.** trueup is a single Rust CLI for PostgreSQL, SQLite, MySQL, MariaDB and SQL Server, and [runs in the browser](https://trueup.korayoner.dev) for SQLite and CSV files.
 
 [![CI](https://github.com/onerkoray/trueup/actions/workflows/ci.yml/badge.svg)](https://github.com/onerkoray/trueup/actions/workflows/ci.yml)
+[![trueup-cli on crates.io](https://img.shields.io/crates/v/trueup-cli)](https://crates.io/crates/trueup-cli)
 [![Release](https://img.shields.io/github/v/release/onerkoray/trueup?include_prereleases&label=release)](https://github.com/onerkoray/trueup/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 

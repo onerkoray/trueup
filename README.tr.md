@@ -2,6 +2,8 @@
 
 <img src="brand/logo.svg" alt="trueup logosu" width="72">
 
+[![trueup-cli on crates.io](https://img.shields.io/crates/v/trueup-cli)](https://crates.io/crates/trueup-cli)
+
 **Veritabanlarını satır satır karşılaştır, eşitleme SQL’ini incele ve gerektiğinde ters planla değişiklikleri geri al.** trueup, PostgreSQL, SQLite, MySQL, MariaDB ve SQL Server için Rust ile yazılmış bir komut satırı aracı; SQLite ve CSV dosyaları için [tarayıcıda da çalışır](https://trueup.korayoner.dev).
 
 [İndir](https://github.com/onerkoray/trueup/releases/tag/v0.8.0) · [Tarayıcıda dene](https://trueup.korayoner.dev) · [Hızlı başlangıç](examples/quickstart/README.md) · [English](README.md)
