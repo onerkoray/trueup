@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "Please cite this software and specify the release or commit used."
+title: "trueup"
+type: software
+authors:
+  - family-names: "Öner"
+    given-names: "Koray"
+    orcid: "https://orcid.org/0009-0005-8730-3577"
+repository-code: "https://github.com/onerkoray/trueup"
+url: "https://trueup.korayoner.dev/"
+license: Apache-2.0
+abstract: "Row-level database comparison and reversible SQL sync for PostgreSQL, SQLite, MySQL, MariaDB, and SQL Server."

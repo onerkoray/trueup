@@ -60,13 +60,17 @@ resolve_binary() {
     return 2
   fi
   if [[ "$ext" == zip ]]; then
-    # Windows runners include PowerShell but may not have unzip on PATH.
-    TRUEUP_ZIP="$dir/$asset" TRUEUP_OUT="$dir" pwsh -NoProfile -NonInteractive -Command \
-      '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:TRUEUP_ZIP -DestinationPath $env:TRUEUP_OUT -Force'
+    # Windows runners include PowerShell even when Git Bash lacks unzip.
+    # Pass paths as data so spaces and shell metacharacters are safe.
+    if command -v pwsh >/dev/null; then
+      TRUEUP_ZIP="$dir/$asset" TRUEUP_DEST="$dir" pwsh -NoProfile -NonInteractive -Command \
+        'Expand-Archive -LiteralPath $env:TRUEUP_ZIP -DestinationPath $env:TRUEUP_DEST -Force -ErrorAction Stop' >&2
+    else
+      unzip -oq "$dir/$asset" -d "$dir"
+    fi
   else
     tar -xzf "$dir/$asset" -C "$dir"
-  fi \
-    || { log "could not unpack $asset"; return 2; }
+  fi || { log "could not unpack $asset"; return 2; }
   local bin="$dir/trueup-$target/trueup$exe"
   chmod +x "$bin" 2>/dev/null || true
   echo "$bin"

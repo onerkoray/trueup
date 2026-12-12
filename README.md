@@ -6,21 +6,23 @@
 **Compare databases row by row, review the SQL that closes the gap, and undo the changes with an inverse plan.** trueup is a single Rust CLI for PostgreSQL, SQLite, MySQL, MariaDB and SQL Server, and [runs in the browser](https://trueup.korayoner.dev) for SQLite and CSV files.
 
 [![CI](https://github.com/onerkoray/trueup/actions/workflows/ci.yml/badge.svg)](https://github.com/onerkoray/trueup/actions/workflows/ci.yml)
+[![trueup-cli on crates.io](https://img.shields.io/crates/v/trueup-cli)](https://crates.io/crates/trueup-cli)
 [![Release](https://img.shields.io/github/v/release/onerkoray/trueup?include_prereleases&label=release)](https://github.com/onerkoray/trueup/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[Download](https://github.com/onerkoray/trueup/releases/tag/v0.7.0) · [Try it in the browser](https://trueup.korayoner.dev) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
+[Download](https://github.com/onerkoray/trueup/releases/tag/v0.8.0) · [Try it in the browser](https://trueup.korayoner.dev) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
 
 Use trueup to validate a migration, compare staging with a reference database, or reconcile selected tables across engines. A comparison reports rows found on only one side and shows which columns changed on matching rows. It can also produce a plan that brings the **target** into line with the **source**.
 
 ## Install
 
-Download **v0.7.0**, extract the archive, and put `trueup` or `trueup.exe` on your PATH. GitHub Releases includes SHA-256 checksums and builds for Linux x64, Windows x64, and macOS Intel and Apple Silicon. [Release assets](https://github.com/onerkoray/trueup/releases/tag/v0.7.0)
+Download **v0.8.0**, extract the archive, and put `trueup` or `trueup.exe` on your PATH. GitHub Releases includes SHA-256 checksums and builds for Linux x64, Windows x64, and macOS Intel and Apple Silicon. [Release assets](https://github.com/onerkoray/trueup/releases/tag/v0.8.0)
 
-Build from the same tag with Rust 1.89 or later and a C toolchain for bundled SQLite:
+Install [trueup-cli from crates.io](https://crates.io/crates/trueup-cli) with Rust 1.89 or later and a C toolchain for bundled SQLite. The executable is named `trueup`.
 
 ```sh
-cargo install --locked --git https://github.com/onerkoray/trueup   --tag v0.7.0 trueup-cli
+cargo install --locked trueup-cli --version 0.8.0
+trueup --version
 ```
 
 ## In the browser
@@ -189,8 +191,9 @@ jobs:
   data:
     runs-on: ubuntu-latest
     steps:
-      - uses: onerkoray/trueup@v0.7.0
+      - uses: onerkoray/trueup@73ca493a880ae1f156307bfe42b103586b7567d1
         with:
+          version: v0.8.0
           source: ${{ secrets.REFERENCE_DB_URL }}
           target: ${{ secrets.STAGING_DB_URL }}
           args: --table orders --table customers
