@@ -59,7 +59,13 @@ resolve_binary() {
     log "checksum mismatch for $asset (expected ${expected:-nothing}, got $actual)"
     return 2
   fi
-  if [[ "$ext" == zip ]]; then unzip -oq "$dir/$asset" -d "$dir"; else tar -xzf "$dir/$asset" -C "$dir"; fi \
+  if [[ "$ext" == zip ]]; then
+    # Windows runners include PowerShell but may not have unzip on PATH.
+    TRUEUP_ZIP="$dir/$asset" TRUEUP_OUT="$dir" pwsh -NoProfile -NonInteractive -Command \
+      '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:TRUEUP_ZIP -DestinationPath $env:TRUEUP_OUT -Force'
+  else
+    tar -xzf "$dir/$asset" -C "$dir"
+  fi \
     || { log "could not unpack $asset"; return 2; }
   local bin="$dir/trueup-$target/trueup$exe"
   chmod +x "$bin" 2>/dev/null || true
