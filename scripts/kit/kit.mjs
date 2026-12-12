@@ -22,45 +22,61 @@ const TILE = "#14171d";
 // The projects, in the order the footer lists them. A mark is the inside of a
 // 32-unit tile; the tile itself (#14171d, rx 7) is added when drawn.
 export const FAMILY = [
-  { id: "asof", name: "asof", url: "https://asof.korayoner.dev/", line: "Effective-dated rules, as they were known",
+  { id: "asof", name: "asof", url: "https://asof.korayoner.dev/", line: "effective-dated rules, as they were known",
+    repo: "onerkoray/asof-contract", licence: "Apache-2.0", group: "Verification", detail: "Check which rule applied on a given date and what was known when a decision was made. Catch retroactive edits in CI.", tags: "asof-contract · Timeline · Rust", sample: "Rate history", columns: ["Effective","Recorded","Rate"], rows: [["Jan 01","Jan 01","4%"],["Jul 01","Jul 01","6%"],["Jul 01","Jul 04","5%"]], related: "claimtrace",
     mark: `<path d="M7 25V7M7 25h18" stroke="#8b919a" stroke-width="2.5" fill="none" stroke-linecap="round"/><rect x="11" y="15" width="7" height="6" rx="1.5" fill="#7d93f0"/><rect x="18" y="10" width="6" height="5" rx="1.5" fill="#c88626"/>` },
-  { id: "blastmap", name: "blastmap", url: "https://blastmap.korayoner.dev/", line: "What fails when a provider does",
+  { id: "blastmap", name: "blastmap", url: "https://blastmap.korayoner.dev/", line: "what fails when a provider does",
+    repo: "onerkoray/blastmap", licence: "Apache-2.0 · data CC BY 4.0", group: "Research", detail: "Explore how sites depend on DNS, hosting and CDN providers. Compare measurements and trace shared dependencies.", tags: "DNS · CDN · Snapshots", sample: "Provider overlap", columns: ["Site","DNS","CDN"], rows: [["a.test","Alpha","Beta"],["b.test","Alpha","Delta"],["c.test","Delta","Beta"]], related: "wordtrail",
     mark: `<circle cx="16" cy="16" r="10" fill="none" stroke="#8b919a" stroke-width="2"/><circle cx="16" cy="16" r="5.5" fill="none" stroke="#c88626" stroke-width="2"/><circle cx="16" cy="16" r="2" fill="#7d93f0"/>` },
-  { id: "claimtrace", name: "ClaimTrace", url: "https://claimtrace.korayoner.dev/", line: "Published numbers that no longer match their data",
+  { id: "claimtrace", name: "ClaimTrace", url: "https://claimtrace.korayoner.dev/", line: "find published numbers that no longer match their data",
+    repo: "onerkoray/claimtrace", licence: "MIT", group: "Verification", detail: "Check numbers in Markdown against JSON or CSV. See which figures need an update before publishing.", tags: "Markdown · CSV · CI", sample: "Publication check", columns: ["Claim","Published","Source"], rows: [["Regions","12","12"],["Entries","420","438"],["Sources","5","5"]], related: "asof",
     mark: `<path d="M7 10h11M7 16h8M7 22h11" stroke="#8b919a" stroke-width="2.2" stroke-linecap="round" fill="none"/><circle cx="23" cy="16" r="4" fill="none" stroke="#c88626" stroke-width="2.2"/><path d="M15 16h4" stroke="#c88626" stroke-width="2.2"/>` },
-  { id: "cloakdb", name: "CloakDB", url: "https://cloakdb.korayoner.dev/", line: "Masking policies for test data",
+  { id: "cloakdb", name: "CloakDB", url: "https://cloakdb.korayoner.dev/", line: "masking policies for test data",
+    repo: "onerkoray/cloakdb", licence: "Apache-2.0", group: "Databases", detail: "Design a masking policy in Studio. Use the self-hosted service for approvals, access controls and signed reports.", tags: "Test data · Policy · Studio", sample: "Masking policy", columns: ["Field","Rule","Preview"], rows: [["name","Replace","M. Reed"],["email","Mask","a@x.test"],["id","Keep","104"]], related: "stunt",
     mark: `<circle cx="16" cy="16" r="9" fill="none" stroke="#7d93f0" stroke-width="3"/><circle cx="16" cy="16" r="3" fill="#c88626"/>` },
-  { id: "config-replay", name: "Config Replay", url: "https://config-replay.korayoner.dev/", line: "What an upgrade changes when your config does not",
+  { id: "config-replay", name: "Config Replay", url: "https://config-replay.korayoner.dev/", line: "what an upgrade changes when your config does not",
+    repo: "onerkoray/config-replay", licence: "MIT", group: "Databases", detail: "Compare effective configuration before and after an upgrade, including defaults you never set.", tags: "PostgreSQL · MySQL · Configuration", sample: "Upgrade review", columns: ["Setting","Before","After"], rows: [["cache","64 MB","64 MB"],["timeout","30 s","15 s"],["logging","on","on"]], related: "trueup",
     mark: `<rect x="6" y="8" width="9" height="16" rx="2" fill="#7d93f0"/><rect x="17" y="8" width="9" height="16" rx="2" fill="none" stroke="#c88626" stroke-width="2"/>` },
-  { id: "locale-cases", name: "Locale Cases", url: "https://locale-cases.korayoner.dev/", line: "Does your stack get the letters right?",
+  { id: "locale-cases", name: "Locale Cases", url: "https://locale-cases.korayoner.dev/", line: "does your stack get the letters right?",
+    repo: "onerkoray/locale-cases", licence: "MIT", group: "Verification", detail: "Run the same text examples across runtimes and databases to compare search, sorting and Unicode behavior.", tags: "Unicode · Collation · CSV", sample: "Case mapping", columns: ["Input","English","Turkish"], rows: [["istanbul","ISTANBUL","İSTANBUL"],["Izmir","izmir","ızmir"],["i","I","İ"]], related: "wordtrail",
     mark: `<circle cx="11" cy="8.6" r="1.9" fill="#e7e9ee"/><rect x="9.5" y="12" width="3" height="12" rx="1.2" fill="#e7e9ee"/><rect x="19.5" y="14" width="3" height="10" rx="1.2" fill="#c88626"/>` },
-  { id: "stunt", name: "Stunt", url: "https://stunt.korayoner.dev/", line: "Production-shaped data, without production data",
+  { id: "stunt", name: "Stunt", url: "https://stunt.korayoner.dev/", line: "production-shaped data, without production data",
+    repo: "onerkoray/stuntdb", licence: "Apache-2.0", group: "Databases", detail: "Make a smaller test database. Keep related rows together, mask sensitive fields and check the copy before writing it.", tags: "Subsetting · Masking · CLI", sample: "Subset preview", columns: ["Table","Source","Copy"], rows: [["customers","2,000","12"],["orders","7,600","48"],["items","21,000","125"]], related: "cloakdb",
     mark: `<rect x="6" y="7" width="13" height="15" rx="2.5" fill="#e7e9ee"/><rect x="13" y="11" width="13" height="15" rx="2.5" fill="none" stroke="#7d93f0" stroke-width="2" stroke-dasharray="3 2.4"/>` },
-  { id: "translationum", name: "Translationum", url: "https://translationum.korayoner.dev/", line: "Who translated what, from open catalogues",
+  { id: "translationum", name: "Translationum", url: "https://translationum.korayoner.dev/", line: "after UNESCO’s Index Translationum",
+    repo: "onerkoray/translationum", licence: "Apache-2.0 · data CC BY 4.0", group: "Research", detail: "Explore translated works across national library catalogues. Inspect matching evidence and coverage limits.", tags: "Books · BnF · DNB", sample: "Catalogue comparison", columns: ["Work","BnF","DNB"], rows: [["A","Found","Found"],["B","Found","—"],["C","—","Found"]], related: "wordtrail",
     mark: `<clipPath id="kd-tr"><rect x="7" y="7" width="18" height="18" rx="4"/></clipPath><g clip-path="url(#kd-tr)"><path d="M7 7h18L7 25z" fill="#7d93f0"/><path d="M25 7v18H7z" fill="#c88626"/></g><rect x="13" y="13" width="6" height="6" rx="1.5" fill="#14171d"/>` },
-  { id: "trueup", name: "trueup", url: "https://trueup.korayoner.dev/", line: "Compare two databases, keep the fixes you choose",
+  { id: "trueup", name: "trueup", url: "https://trueup.korayoner.dev/", line: "compare two databases, keep the fixes you choose",
+    repo: "onerkoray/trueup", licence: "Apache-2.0", group: "Databases", detail: "Compare two databases row by row. Review a SQL plan and choose which changes to apply or undo.", tags: "SQLite · PostgreSQL · MySQL · MariaDB · SQL Server", sample: "Inventory diff", columns: ["SKU","Source","Target"], rows: [["AX-14","24","24"],["BR-02","18","12"],["CF-71","6","—"]], related: "stunt",
     mark: `<path d="M7 9.5h6.5M7 14h9M7 18.5h6M7 23h9" stroke="#8b919a" stroke-width="2" stroke-linecap="round" fill="none"/><path d="m16.5 17.5 3.5 3.5 6-8" stroke="#c88626" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` },
-  { id: "veri", name: "Türkiye Verisi", url: "https://veri.korayoner.dev/", line: "International data on Türkiye, with sources", lang: "tr",
+  { id: "veri", name: "Türkiye Verisi", url: "https://veri.korayoner.dev/", line: "international data on Türkiye, with sources",
+    repo: "onerkoray/veri-korayoner", licence: "MIT · source-specific data licences", group: "Research", detail: "Compare international indicators for Türkiye with peer countries. Inspect sources, dates and revisions for each series.", tags: "Türkiye · Indicators · Revisions", sample: "Revision history", columns: ["Period","First","Revised"], rows: [["Q1","2.1%","2.1%"],["Q2","2.8%","2.6%"],["Q3","3.0%","3.1%"]], related: "asof", lang: "tr",
     mark: `<g fill="#8b919a"><rect x="6" y="6" width="5.6" height="5.6" rx="1.5" fill-opacity=".3"/><rect x="13.2" y="6" width="5.6" height="5.6" rx="1.5" fill-opacity=".62"/><rect x="6" y="13.2" width="5.6" height="5.6" rx="1.5" fill-opacity=".62"/><rect x="20.4" y="13.2" width="5.6" height="5.6" rx="1.5" fill-opacity=".3"/><rect x="13.2" y="20.4" width="5.6" height="5.6" rx="1.5" fill-opacity=".62"/><rect x="20.4" y="20.4" width="5.6" height="5.6" rx="1.5" fill-opacity=".3"/></g><rect x="6" y="20.4" width="5.6" height="5.6" rx="1.5" fill="#7d93f0"/><rect x="13.2" y="13.2" width="5.6" height="5.6" rx="1.5" fill="#7d93f0"/><rect x="20.4" y="6" width="5.6" height="5.6" rx="1.5" fill="#c88626"/>` },
-  { id: "wordtrail", name: "wordtrail", url: "https://wordtrail.korayoner.dev/", line: "Where words come from",
+  { id: "wordtrail", name: "wordtrail", url: "https://wordtrail.korayoner.dev/", line: "where words come from",
+    repo: "onerkoray/wordtrail", licence: "Apache-2.0 · data CC BY-SA 4.0", group: "Research", detail: "Trace a word through languages, compare shared ancestors and inspect the Wiktionary evidence behind each step.", tags: "Etymology · Languages · Wiktionary", sample: "Word origins", columns: ["Word","Language","Earlier form"], rows: [["wheel","English","hwēol"],["roue","French","rota"],["rueda","Spanish","rota"]], related: "translationum",
     mark: `<path d="M8 24C10 16 15 18 16 12S22 7 24 8" fill="none" stroke="#7d93f0" stroke-width="2.4" stroke-linecap="round"/><circle cx="8" cy="24" r="2.6" fill="#c88626"/><circle cx="24" cy="8" r="2.6" fill="#e7e9ee"/>` },
 ];
 
-const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+export const HUB = { id: "oss", name: "Open source", line: "by Koray Öner", url: "https://oss.korayoner.dev/", repo: "onerkoray/onerkoray", licence: "MIT · site-kit code", mark: `<path stroke="#8b919a" stroke-width="2" fill="none" d="M9 9H23V23H9Z"/><rect x="5" y="5" width="9" height="9" rx="2" fill="#7d93f0"/><rect x="18" y="18" width="9" height="9" rx="2" fill="#c88626"/><circle cx="23" cy="9" r="3" fill="#e7e9ee"/>` };
+export const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 export const tile = (mark, attrs = 'aria-hidden="true"') =>
   `<svg viewBox="0 0 32 32" ${attrs}><rect width="32" height="32" rx="7" fill="${TILE}"/>${mark}</svg>`;
 export const markOf = (id) => {
-  const p = FAMILY.find((f) => f.id === id);
+  const p = id === HUB.id ? HUB : FAMILY.find((f) => f.id === id);
   if (!p) throw new Error(`kit.json: "id" ${JSON.stringify(id)} is not in the kit's FAMILY list`);
   return p;
 };
 
 export function config(dir) {
   const c = JSON.parse(readFileSync(join(dir, "kit.json"), "utf8"));
-  for (const k of ["id", "title", "description", "tagline", "repo", "licence"]) {
+  for (const k of ["id", "title", "description"]) {
     if (!c[k]) throw new Error(`kit.json: "${k}" is required`);
   }
   const p = markOf(c.id);
+  for (const [key, value] of Object.entries({tagline:p.line, name:p.name, url:p.url, repo:p.repo, licence:p.licence})) {
+    if (key in c && c[key] !== value) throw new Error("kit.json: " + key + " differs from FAMILY for " + p.id);
+    c[key] = value;
+  }
   return { lang: "en", brand_href: "./", note: "", ...c, name: c.name ?? p.name, url: c.url ?? p.url, mark: p.mark };
 }
 
@@ -106,6 +122,7 @@ export function regions(c) {
     c.note ? `<span class="kd-grow">${c.note}</span>` : "",
     `<span>${esc(c.licence)}</span>`,
     `<a href="https://github.com/${esc(c.repo)}"${t("source")}>Source</a>`,
+    c.id !== HUB.id ? `<a class="kd-directory" href="${HUB.url}">Open source</a>` : "",
     `<details class="kd-family"><summary${t("projects")}>More projects</summary><nav aria-label="Projects on korayoner.dev">`,
     ...family,
     `<a class="kd-home" href="https://korayoner.dev/"><span>korayoner.dev</span></a>`,
@@ -155,10 +172,10 @@ function check(dir) {
   return problems;
 }
 
-const iconKey = (c) => createHash("sha256").update(JSON.stringify([KIT_VERSION, c.mark, c.name, c.tagline, c.url])).digest("hex").slice(0, 16);
+export const iconKey = (c) => createHash("sha256").update(JSON.stringify([KIT_VERSION, c.mark, c.name, c.tagline, c.url])).digest("hex").slice(0, 16);
 
 // og.png: the mark, the name, the tagline and the address, on the dark page colour.
-function ogSvg(c) {
+export function ogSvg(c) {
   const wrap = (s, n) => { const w = s.split(" "); const l = [""]; for (const x of w) { if ((l.at(-1) + " " + x).trim().length > n) l.push(x); else l[l.length - 1] = (l.at(-1) + " " + x).trim(); } return l; };
   const lines = wrap(c.tagline, 38).slice(0, 3);
   const host = c.url.replace(/^https:\/\//, "").replace(/\/$/, "");
@@ -173,7 +190,7 @@ ${lines.map((l, i) => `<text x="88" y="${400 + i * 52}" font-family="Inter" font
 </svg>`;
 }
 
-function ico(pngs) {
+export function ico(pngs) {
   // ICO with PNG entries (Vista and later read these).
   const head = Buffer.alloc(6 + 16 * pngs.length);
   head.writeUInt16LE(0, 0); head.writeUInt16LE(1, 2); head.writeUInt16LE(pngs.length, 4);
