@@ -8,6 +8,5 @@ these as security issues:
 * SQL injection through data values or identifiers,
 * credentials appearing in reports, plans, logs or error messages.
 
-Please report them privately through GitHub's "Report a vulnerability"
-(Security → Advisories) rather than a public issue. You will get an answer
+Please report them privately to [iletisim@korayoner.dev](mailto:iletisim@korayoner.dev) rather than a public issue. You will get an answer
 within seven days.
