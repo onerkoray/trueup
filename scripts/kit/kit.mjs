@@ -164,6 +164,30 @@ export function config(dir) {
 export const faviconSvg = (c) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="${TILE}"/>${c.mark}</svg>\n`;
 
+export const BIO = "https://korayoner.dev/hakkimda/";
+export const AUTHOR = {
+  "@type": "Person",
+  "@id": "https://korayoner.dev/#oner-koray",
+  "name": "Koray Öner",
+  "alternateName": "Koray Oner",
+  "url": "https://korayoner.dev/",
+  "sameAs": [
+    "https://orcid.org/0009-0005-8730-3577",
+    "https://ssrn.com/author=13261728",
+    "https://ideas.repec.org/f/pko1242.html",
+    "https://figshare.com/authors/Koray_ner/26062677",
+    "https://independent.academia.edu/Koray%C3%96ner3",
+    "https://github.com/onerkoray",
+    "https://www.linkedin.com/in/korayoner/",
+    "https://www.xing.com/profile/Koray_Oener015108",
+    "https://osf.io/7y3tn/",
+    "https://www.webofscience.com/wos/author/record/RJD-0222-2026",
+    "https://growkudos.com/profile/Koray_%C3%96ner",
+    "https://www.scienceopen.com/user?vid=db6f9024-218f-4037-983c-3adfa915a742"
+  ],
+  "identifier": "https://orcid.org/0009-0005-8730-3577"
+};
+
 export function regions(c) {
   const t = (k, fallback) => (c.i18n?.[k] ? ` data-i18n="${c.i18n[k]}"` : fallback ?? "");
   const head = [
@@ -173,6 +197,9 @@ export function regions(c) {
     `<title>${esc(c.title)}</title>`,
     `<meta name="description" content="${esc(c.description)}">`,
     `<meta name="author" content="Koray Öner">`,
+    c.profilePage ? "" : `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@type": "WebPage", url: c.url, author: AUTHOR
+    }).replaceAll("<", "\\u003c")}</script>`,
     `<link rel="canonical" href="${esc(c.url)}">`,
     `<meta name="color-scheme" content="dark light">`,
     `<meta name="theme-color" content="#0b0d10" media="(prefers-color-scheme: dark)">`,
@@ -198,7 +225,7 @@ export function regions(c) {
     `<a href="${f.url}"${f.id === c.id ? ' aria-current="page"' : ""}${f.lang && f.lang !== c.lang ? ` hreflang="${f.lang}"` : ""}>${tile(f.mark)}<b>${esc(f.name)}</b><span>${esc(f.line)}</span></a>`);
   const foot = [
     `<footer class="foot kd-foot">`,
-    `<span class="kd-by"><span${t("built_by")}>Built by</span> <a href="https://korayoner.dev/koray-oner/">Koray Öner</a></span>`,
+    `<span class="kd-by"><span${t("built_by")}>Built by</span> <a href="${BIO}">Koray Öner</a></span>`,
     c.note ? `<span class="kd-grow">${c.note}</span>` : "",
     `<span>${esc(c.licence)}</span>`,
     `<a href="https://github.com/${esc(c.repo)}"${t("source")}>Source</a>`,
