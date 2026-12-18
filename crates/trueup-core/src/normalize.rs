@@ -3,7 +3,9 @@
 //! Raw values are never modified in place: [`prepare`] returns the
 //! *comparison* value, while callers keep the raw value for plans and guards.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
+use time::{
+    Date, OffsetDateTime, PrimitiveDateTime, Time, format_description::well_known::Rfc3339, macros::format_description,
+};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::decimal::Decimal;
@@ -101,8 +103,8 @@ fn parse_text(s: &str, to: LogicalType) -> Option<Value> {
             _ => t.parse().ok()?,
         }),
         L::Bytes => Value::Bytes(hex::decode(t.strip_prefix("\\x")?).ok()?),
-        L::Date => Value::Date(date_to_days(NaiveDate::parse_from_str(t, "%Y-%m-%d").ok()?)),
-        L::Time => Value::from_naive_time(NaiveTime::parse_from_str(t, "%H:%M:%S%.f").ok()?),
+        L::Date => Value::Date(date_to_days(parse_date(t)?)),
+        L::Time => Value::from_naive_time(parse_time(t)?),
         L::Timestamp => Value::Timestamp(naive_to_nanos(parse_naive_datetime(t)?)),
         L::TimestampTz => Value::TimestampTz(parse_timestamptz(t)?),
         L::Uuid => {
@@ -114,26 +116,51 @@ fn parse_text(s: &str, to: LogicalType) -> Option<Value> {
     })
 }
 
-fn parse_naive_datetime(t: &str) -> Option<NaiveDateTime> {
-    const FORMATS: [&str; 2] = ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"];
-    FORMATS
-        .iter()
-        .find_map(|f| NaiveDateTime::parse_from_str(t, f).ok())
-        .or_else(|| NaiveDate::parse_from_str(t, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)))
+fn parse_date(t: &str) -> Option<Date> {
+    Date::parse(t, format_description!("[year]-[month]-[day]")).ok()
+}
+
+fn parse_time(t: &str) -> Option<Time> {
+    Time::parse(t, format_description!("[hour]:[minute]:[second][optional [.[subsecond]]]")).ok()
+}
+
+fn parse_naive_datetime(t: &str) -> Option<PrimitiveDateTime> {
+    if let Some((date, clock)) = t.split_once([' ', 'T']) {
+        Some(parse_date(date)?.with_time(parse_time(clock)?))
+    } else {
+        Some(parse_date(t)?.midnight())
+    }
 }
 
 fn parse_timestamptz(t: &str) -> Option<i128> {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(t) {
-        return Some(naive_to_nanos(dt.naive_utc()));
+    if let Ok(dt) = OffsetDateTime::parse(t, &Rfc3339) {
+        return Some(dt.unix_timestamp_nanos());
     }
-    // PostgreSQL text output: "2024-01-02 03:04:05.6+03" / "+05:30".
-    for f in ["%Y-%m-%d %H:%M:%S%.f%#z", "%Y-%m-%d %H:%M:%S%.f%:z"] {
-        if let Ok(dt) = DateTime::parse_from_str(t, f) {
-            return Some(naive_to_nanos(dt.naive_utc()));
+    // PostgreSQL also emits whole hours (+03) and compact offsets (+0530).
+    if let Some((date, clock)) = t.split_once([' ', 'T'])
+        && let Some(i) = clock.find(['+', '-'])
+    {
+        let (clock, offset) = clock.split_at(i);
+        let offset = match offset.len() {
+            3 => time::UtcOffset::parse(offset, format_description!("[offset_hour sign:mandatory]")),
+            5 => time::UtcOffset::parse(offset, format_description!("[offset_hour sign:mandatory][offset_minute]")),
+            6 => time::UtcOffset::parse(offset, format_description!("[offset_hour sign:mandatory]:[offset_minute]")),
+            _ => return None,
         }
+        .ok()?;
+        return Some(parse_date(date)?.with_time(parse_time(clock)?).assume_offset(offset).unix_timestamp_nanos());
     }
-    let t = t.strip_suffix('Z').unwrap_or(t);
-    parse_naive_datetime(t).map(naive_to_nanos)
+    parse_naive_datetime(t.strip_suffix('Z').unwrap_or(t)).map(naive_to_nanos)
+}
+
+/// Decode a database temporal value without falling back to string coercion.
+pub fn parse_temporal(text: &str, logical: LogicalType) -> Option<Value> {
+    match logical {
+        LogicalType::Date | LogicalType::Time | LogicalType::Timestamp | LogicalType::TimestampTz => {
+            parse_text(text, logical)
+        }
+        _ => None,
+    }
 }
 
 /// Applies the profile to an already-coerced value.
@@ -217,6 +244,21 @@ pub fn prepare(raw: &Value, rule: &ColumnRule, profile: &Profile) -> Prepared {
 mod tests {
     use super::*;
     use crate::profile::Precision;
+
+    #[test]
+    fn database_timestamp_offsets() {
+        let expected = Some(500_000_000);
+        for text in [
+            "1970-01-01 03:00:00.5+03",
+            "1970-01-01 05:30:00.5+0530",
+            "1969-12-31 20:30:00.5-03:30",
+            "1970-01-01T00:00:00.500Z",
+        ] {
+            assert_eq!(parse_timestamptz(text), expected, "{text}");
+        }
+        assert_eq!(parse_timestamptz("2024-01-01 12:34:56+30"), None);
+        assert!(parse_date("2023-02-29").is_none());
+    }
 
     fn rule(t: LogicalType) -> ColumnRule {
         ColumnRule { compare_as: t, fixed_char: false, is_key: false }
