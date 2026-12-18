@@ -541,10 +541,10 @@ fn decode(cell: &ColumnData<'static>, logical: LogicalType) -> Option<Value> {
             let text = if scale == 0 { format!("{sign}{int}") } else { format!("{sign}{int}.{frac}") };
             Value::Decimal(Decimal::parse(&text).ok()?)
         }
-        (_, L::Date) => Value::from_naive_date(chrono::NaiveDate::from_sql(cell).ok()??),
-        (_, L::Time) => Value::from_naive_time(chrono::NaiveTime::from_sql(cell).ok()??),
-        (_, L::Timestamp) => Value::from_naive_datetime(chrono::NaiveDateTime::from_sql(cell).ok()??),
-        (_, L::TimestampTz) => Value::from_utc(chrono::DateTime::<chrono::Utc>::from_sql(cell).ok()??),
+        (_, L::Date) => Value::from_naive_date(time::Date::from_sql(cell).ok()??),
+        (_, L::Time) => Value::from_naive_time(time::Time::from_sql(cell).ok()??),
+        (_, L::Timestamp) => Value::from_naive_datetime(time::PrimitiveDateTime::from_sql(cell).ok()??),
+        (_, L::TimestampTz) => Value::from_utc(time::OffsetDateTime::from_sql(cell).ok()??),
         _ => return None,
     })
 }
