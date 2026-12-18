@@ -612,15 +612,11 @@ fn decode_binary(f: &[u8], read: Read, type_name: &str) -> Result<Value> {
 /// Parses PostgreSQL text output for `logical`; anything unparseable
 /// (`infinity`, `NaN` numerics, BC dates) is kept losslessly as `Other`.
 fn from_text(s: String, logical: LogicalType, type_name: &str) -> Value {
-    use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
     let parsed = match logical {
         LogicalType::Decimal => Decimal::parse(&s).ok().map(Value::Decimal),
-        LogicalType::Date => NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok().map(Value::from_naive_date),
-        LogicalType::Time => NaiveTime::parse_from_str(&s, "%H:%M:%S%.f").ok().map(Value::from_naive_time),
-        LogicalType::Timestamp => {
-            NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S%.f").ok().map(Value::from_naive_datetime)
+        LogicalType::Date | LogicalType::Time | LogicalType::Timestamp | LogicalType::TimestampTz => {
+            trueup_core::normalize::parse_temporal(&s, logical)
         }
-        LogicalType::TimestampTz => DateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S%.f%#z").ok().map(Value::from_utc),
         LogicalType::Json => serde_json::from_str(&s).ok().map(Value::Json),
         // Domains over native types arrive here because their type name is
         // the domain's, not the base type's.

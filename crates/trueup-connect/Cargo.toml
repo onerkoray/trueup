@@ -11,7 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-chrono.workspace = true
+time.workspace = true
 futures-util.workspace = true
 mysql_async = { workspace = true, optional = true }
 hex.workspace = true
@@ -26,7 +26,7 @@ trueup-core.workspace = true
 trueup-plan.workspace = true
 trueup-sql.workspace = true
 uuid = { workspace = true, optional = true }
-tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"], optional = true }
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "time"], optional = true }
 tokio-util = { version = "0.7", features = ["compat"], optional = true }
 serde_json.workspace = true
 

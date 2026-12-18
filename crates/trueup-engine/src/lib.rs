@@ -132,7 +132,11 @@ fn endpoint(c: &Connection) -> Endpoint {
 }
 
 fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    time::OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .expect("zero nanoseconds")
+        .format(&time::format_description::well_known::Rfc3339)
+        .expect("UTC clock in RFC 3339 range")
 }
 
 fn find<'a>(catalog: &'a Catalog, name: &TableName) -> Option<&'a Table> {

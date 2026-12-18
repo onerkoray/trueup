@@ -2,12 +2,11 @@
 
 use std::fmt;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
+use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 
 use crate::decimal::Decimal;
 
-pub(crate) const NANOS_PER_SEC: i128 = 1_000_000_000;
 pub(crate) const NANOS_PER_DAY: i64 = 86_400 * 1_000_000_000;
 
 /// Logical type of a column, independent of the engine that stores it.
@@ -112,41 +111,38 @@ impl Value {
         })
     }
 
-    pub fn from_naive_date(d: NaiveDate) -> Self {
+    pub fn from_naive_date(d: Date) -> Self {
         Value::Date(date_to_days(d))
     }
 
-    pub fn from_naive_time(t: NaiveTime) -> Self {
-        Value::Time(i64::from(t.num_seconds_from_midnight()) * 1_000_000_000 + i64::from(t.nanosecond()))
+    pub fn from_naive_time(t: Time) -> Self {
+        Value::Time((t - Time::MIDNIGHT).whole_nanoseconds() as i64)
     }
 
-    pub fn from_naive_datetime(dt: NaiveDateTime) -> Self {
+    pub fn from_naive_datetime(dt: PrimitiveDateTime) -> Self {
         Value::Timestamp(naive_to_nanos(dt))
     }
 
-    pub fn from_utc<Tz: chrono::TimeZone>(dt: DateTime<Tz>) -> Self {
-        Value::TimestampTz(naive_to_nanos(dt.naive_utc()))
+    pub fn from_utc(dt: OffsetDateTime) -> Self {
+        Value::TimestampTz(dt.unix_timestamp_nanos())
     }
 }
 
-pub(crate) fn date_to_days(d: NaiveDate) -> i32 {
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid epoch");
-    (d - epoch).num_days() as i32
+pub(crate) fn date_to_days(d: Date) -> i32 {
+    (d - OffsetDateTime::UNIX_EPOCH.date()).whole_days() as i32
 }
 
-pub(crate) fn naive_to_nanos(dt: NaiveDateTime) -> i128 {
-    let utc = dt.and_utc();
-    i128::from(utc.timestamp()) * NANOS_PER_SEC + i128::from(utc.timestamp_subsec_nanos())
+pub(crate) fn naive_to_nanos(dt: PrimitiveDateTime) -> i128 {
+    dt.assume_utc().unix_timestamp_nanos()
 }
 
-pub(crate) fn nanos_to_naive(n: i128) -> Option<NaiveDateTime> {
-    let secs = i64::try_from(n.div_euclid(NANOS_PER_SEC)).ok()?;
-    let nanos = n.rem_euclid(NANOS_PER_SEC) as u32;
-    DateTime::from_timestamp(secs, nanos).map(|d| d.naive_utc())
+pub(crate) fn nanos_to_naive(n: i128) -> Option<PrimitiveDateTime> {
+    let utc = OffsetDateTime::from_unix_timestamp_nanos(n).ok()?;
+    Some(PrimitiveDateTime::new(utc.date(), utc.time()))
 }
 
-pub(crate) fn days_to_date(days: i32) -> Option<NaiveDate> {
-    NaiveDate::from_ymd_opt(1970, 1, 1)?.checked_add_signed(chrono::Duration::days(i64::from(days)))
+pub(crate) fn days_to_date(days: i32) -> Option<Date> {
+    OffsetDateTime::UNIX_EPOCH.date().checked_add(time::Duration::days(i64::from(days)))
 }
 
 /// Formats a fractional-second timestamp with the minimal number of digits.
@@ -179,7 +175,7 @@ impl fmt::Display for Value {
             Value::Text(s) => f.write_str(s),
             Value::Bytes(b) => write!(f, "\\x{}", hex::encode(b)),
             Value::Date(d) => match days_to_date(*d) {
-                Some(d) => write!(f, "{}", d.format("%Y-%m-%d")),
+                Some(d) => write!(f, "{d}"),
                 None => write!(f, "<date {d}>"),
             },
             Value::Time(n) => {
@@ -190,7 +186,7 @@ impl fmt::Display for Value {
             }
             Value::Timestamp(n) | Value::TimestampTz(n) => match nanos_to_naive(*n) {
                 Some(dt) => {
-                    write!(f, "{}", dt.format("%Y-%m-%d %H:%M:%S"))?;
+                    write!(f, "{} {:02}:{:02}:{:02}", dt.date(), dt.hour(), dt.minute(), dt.second())?;
                     fmt_nanos_frac(f, dt.nanosecond())?;
                     if matches!(self, Value::TimestampTz(_)) {
                         f.write_str("+00")?;
@@ -263,9 +259,9 @@ mod tests {
 
     #[test]
     fn display_round_trip_shapes() {
-        let d = NaiveDate::from_ymd_opt(2024, 2, 29).expect("date");
+        let d = Date::from_calendar_date(2024, time::Month::February, 29).expect("date");
         assert_eq!(Value::from_naive_date(d).to_string(), "2024-02-29");
-        let dt = d.and_hms_nano_opt(13, 5, 9, 120_000_000).expect("dt");
+        let dt = d.with_hms_nano(13, 5, 9, 120_000_000).expect("dt");
         assert_eq!(Value::from_naive_datetime(dt).to_string(), "2024-02-29 13:05:09.12");
         assert_eq!(Value::Time(3_600_000_000_001).to_string(), "01:00:00.000000001");
         assert_eq!(Value::Bytes(vec![0, 255]).to_string(), "\\x00ff");
@@ -274,8 +270,8 @@ mod tests {
 
     #[test]
     fn pre_epoch_timestamps() {
-        let dt = NaiveDate::from_ymd_opt(1969, 12, 31)
-            .and_then(|d| d.and_hms_nano_opt(23, 59, 59, 500_000_000))
+        let dt = Date::from_calendar_date(1969, time::Month::December, 31)
+            .and_then(|d| d.with_hms_nano(23, 59, 59, 500_000_000))
             .expect("dt");
         let v = Value::from_naive_datetime(dt);
         assert_eq!(v, Value::Timestamp(-500_000_000));

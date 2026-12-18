@@ -30,7 +30,7 @@ js-sys = "0.3"
 # SQLite for wasm32-unknown-unknown (what rusqlite uses there), with its
 # host functions (entropy, clock, sleep) provided through wasm-bindgen.
 sqlite-wasm-rs = { version = "0.6", default-features = false, features = ["wasm-bindgen"] }
-chrono = { workspace = true, features = ["clock", "wasmbind"] }
+time = { workspace = true, features = ["wasm-bindgen"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }
