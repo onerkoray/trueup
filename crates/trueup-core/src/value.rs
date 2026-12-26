@@ -280,12 +280,15 @@ impl From<time::OffsetDateTime> for Value {
 
 #[test]
 fn driver_values_match_chrono_before_epoch() {
-    let old = NaiveDate::from_ymd_opt(1969, 12, 31).unwrap().and_hms_nano_opt(23, 59, 59, 999_999_999).unwrap();
-    let new = time::OffsetDateTime::from_unix_timestamp_nanos(-1).unwrap();
+    let old = NaiveDate::from_ymd_opt(1969, 12, 31)
+        .expect("valid date")
+        .and_hms_nano_opt(23, 59, 59, 999_999_999)
+        .expect("last nanosecond of the day");
+    let new = time::OffsetDateTime::from_unix_timestamp_nanos(-1).expect("instant just before epoch");
     assert_eq!(Value::from_naive_date(old.date()), Value::from(new.date()));
     assert_eq!(Value::from_naive_time(old.time()), Value::from(new.time()));
     assert_eq!(Value::from_naive_datetime(old), Value::from(new.date().with_time(new.time())));
-    let local = old.and_utc().with_timezone(&chrono::FixedOffset::east_opt(19800).unwrap());
+    let local = old.and_utc().with_timezone(&chrono::FixedOffset::east_opt(19800).expect("valid UTC offset"));
     assert_eq!(Value::from_utc(local), Value::from(new));
     assert_eq!(Value::from(new), Value::TimestampTz(-1));
 }
