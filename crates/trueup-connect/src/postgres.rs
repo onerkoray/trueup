@@ -49,7 +49,14 @@ impl PgConnection {
                     "PostgreSQL TLS requires a trusted root certificate in the system trust store".into(),
                 ));
             }
-            let tls = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+            let provider = rustls::crypto::CryptoProvider::get_default()
+                .cloned()
+                .ok_or_else(|| ConnectError::Unsupported("PostgreSQL TLS provider is unavailable".into()))?;
+            let tls = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|e| ConnectError::Unsupported(e.to_string()))?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
             let (client, connection) = config.connect(MakeRustlsConnect::new(tls)).await?;
             tokio::spawn(async move {
                 let _ = connection.await;
