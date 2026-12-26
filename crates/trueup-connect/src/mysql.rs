@@ -482,19 +482,13 @@ fn decode(cell: Cell, logical: LogicalType) -> Option<Value> {
         (Cell::Date(y, m, d, h, min, sec, micros), L::Date | L::Timestamp | L::TimestampTz) => {
             let date = Date::from_calendar_date(y.into(), Month::try_from(m).ok()?, d).ok()?;
             if logical == L::Date {
-                Value::from_naive_date(date)
+                Value::from(date)
             } else {
                 let timestamp = date.with_hms_micro(h, min, sec, micros).ok()?;
-                if logical == L::TimestampTz {
-                    Value::from_utc(timestamp.assume_utc())
-                } else {
-                    Value::from_naive_datetime(timestamp)
-                }
+                if logical == L::TimestampTz { Value::from(timestamp.assume_utc()) } else { Value::from(timestamp) }
             }
         }
-        (Cell::Time(false, 0, h, m, s, micros), L::Time) => {
-            Value::from_naive_time(Time::from_hms_micro(h, m, s, micros).ok()?)
-        }
+        (Cell::Time(false, 0, h, m, s, micros), L::Time) => Value::from(Time::from_hms_micro(h, m, s, micros).ok()?),
         _ => return None,
     })
 }

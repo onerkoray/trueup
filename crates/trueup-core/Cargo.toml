@@ -12,7 +12,8 @@ categories.workspace = true
 
 [dependencies]
 blake3.workspace = true
-time = { workspace = true, features = ["parsing", "macros"] }
+chrono.workspace = true
+time.workspace = true
 hex.workspace = true
 md5.workspace = true
 ryu.workspace = true
