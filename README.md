@@ -246,6 +246,8 @@ The report and plan record the comparison profile. The default `cross-engine` pr
 
 Use `--timestamp-precision millis`, `--float-digits 6`, `--empty-string-null`, or `--ignore-case` for specific comparisons. See [Architecture](ARCHITECTURE.md) for normalization, key ordering, and plan format details.
 
+To rehearse a PostgreSQL migration before comparing rows, try [PgChangeProof](https://github.com/onerkoray/pgchangeproof). Its [interactive preview](https://pgchangeproof.korayoner.dev/#demo) shows how statement order changes the outcome on PostgreSQL 16, 17 and 18.
+
 ## Contribute
 
 For a comparison bug, include a minimal schema, example rows and the command you ran. [Contributing](CONTRIBUTING.md) · [Discussions](https://github.com/onerkoray/trueup/discussions) · [Security reporting](SECURITY.md)
