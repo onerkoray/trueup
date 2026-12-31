@@ -12,6 +12,8 @@
 
 [Download](https://github.com/onerkoray/trueup/releases/tag/v0.8.2) · [Try it in the browser](https://trueup.korayoner.dev) · [Quickstart](examples/quickstart/README.md) · [Türkçe](README.tr.md)
 
+[Cite v0.8.2](CITATION.cff) · [DOI 10.5281/zenodo.25832373](https://doi.org/10.5281/zenodo.25832373)
+
 Use trueup to validate a migration, compare staging with a reference database, or reconcile selected tables across engines. A comparison reports rows found on only one side and shows which columns changed on matching rows. It can also produce a plan that brings the **target** into line with the **source**.
 
 ## Install

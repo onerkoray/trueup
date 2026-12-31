@@ -6,6 +6,10 @@ authors:
   - family-names: "Öner"
     given-names: "Koray"
     orcid: "https://orcid.org/0009-0005-8730-3577"
+doi: "10.5281/zenodo.25832373"
+version: "0.8.2"
+date-released: "2026-12-12"
+commit: "4ab4e16e7c342b6c40a0324e5015434a9d41d344"
 repository-code: "https://github.com/onerkoray/trueup"
 url: "https://trueup.korayoner.dev/"
 license: Apache-2.0
